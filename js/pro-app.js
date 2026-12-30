@@ -557,8 +557,12 @@
       const val = p.series.coordinateToPrice(y);
       return val != null ? val : c[c.length - 1].c;
     };
-    const T = (x) => {
+    const logicalAtX = (x) => {
       const logical = ts.coordinateToLogical(x);
+      return Number.isFinite(logical) ? logical : null;
+    };
+    const T = (x) => {
+      const logical = logicalAtX(x);
       return logical == null ? c[c.length - 1].t : timeAt(logical);
     };
     const snapPrice = (rawP, x) => {
@@ -569,7 +573,7 @@
       if (!k) return rawP;
       return [k.o, k.h, k.l, k.c].reduce((best, v) => (Math.abs(v - rawP) < Math.abs(best - rawP) ? v : best), k.c);
     };
-    return { X, Y, V, T, Ix, timeAt, snapPrice, pw, ph, c };
+    return { X, Y, V, T, Ix, timeAt, logicalAtX, snapPrice, pw, ph, c };
   }
 
   function renderOverlay(p) {
@@ -869,7 +873,9 @@
       // here snapped every moved anchor to a whole candle and could change its
       // horizontal placement after a zoom or a subsequent redraw.
       const at = (i) => m.timeAt(i);
-      const di = m.Ix(m.T(q.x)) - m.Ix(m.T(drag.q.x)), dp = m.V(q.y) - m.V(drag.q.y);
+      const fromLogical = m.logicalAtX(drag.q.x), toLogical = m.logicalAtX(q.x);
+      if (fromLogical == null || toLogical == null) return;
+      const di = toLogical - fromLogical, dp = m.V(q.y) - m.V(drag.q.y);
       const shift = (z) => z ? ({ t: at(m.Ix(z.t) + di), p: z.p + dp }) : z;
       const o = drag.orig;
       if (drag.end === 'width') {
@@ -893,6 +899,7 @@
       if (drag.moved) save(); else undoStack.pop();
       drag = null; lockChart(false);
       removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      if (sel && sel.p === p) ensureDrawingHistory(p);
     };
     p.el.addEventListener('pointerdown', (e) => {
       if (picking || (tool !== 'cursor' && tool !== 'dot') || S.hideDraw) return;
