@@ -101,10 +101,17 @@
   let btTab = 'trade'; // 'trade' | 'perf' | 'journal'
 
   const dk = (p) => { const i = panes.indexOf(p); return i > 0 ? p.cfg.sym + '#' + i : p.cfg.sym; };
+  const makeDrawingId = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : 'fxw-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+  function ensureDrawingIds() {
+    Object.values(S.draw || {}).forEach((list) => (Array.isArray(list) ? list : []).forEach((d) => {
+      if (d && !d.id) d.id = makeDrawingId();
+    }));
+  }
   let panelMin = false, barMin = false;
   let sel = null, wsTimer = null, syncing = false;
   const say = (t) => { const el = $('msg'); if (el) el.textContent = t; };
   function save() {
+    ensureDrawingIds();
     if (!store.set('fxw_auto', JSON.stringify(S)) || !store.set('fxw_paper', JSON.stringify(acct))) {
       say('Storage full/blocked');
     }
@@ -383,6 +390,32 @@
     }
     p.busy = false;
     applySeriesData(p, pendingRange);
+    await ensureDrawingHistory(p);
+  }
+
+  function oldestDrawingAnchor(p) {
+    const list = S.draw[dk(p)] || [];
+    let oldest = Infinity;
+    const add = (q) => { if (q && Number.isFinite(q.t)) oldest = Math.min(oldest, q.t); };
+    list.forEach((d) => {
+      add(d.a); add(d.b); add(d.sl); add(d.tp);
+      if (Array.isArray(d.pts)) d.pts.forEach(add);
+    });
+    return oldest;
+  }
+
+  async function ensureDrawingHistory(p) {
+    if (!p || p.cfg.sym === 'CSV' || p.cfg.session || p.tvMode || !p.bars.length) return;
+    const oldest = oldestDrawingAnchor(p);
+    if (!Number.isFinite(oldest)) return;
+    let pages = 0;
+    while (p.bars.length && oldest < p.bars[0].t && !p.done && pages < 100) {
+      const before = p.bars[0].t;
+      await loadOlder(p);
+      pages++;
+      if (p.bars[0]?.t === before) break;
+    }
+    scheduleOverlayRender(p);
   }
 
   async function loadOlder(p) {
@@ -459,8 +492,10 @@
     const ph = Math.max(10, pane?.height || p.cv.clientHeight - ts.height());
 
     const Ix = (t) => {
-      if (t <= c[0].t) return (t - c[0].t) / step;
       const last = c.length - 1;
+      // Historical anchors are never extrapolated from a nominal bar duration;
+      // market closures and missing candles make that mapping inaccurate.
+      if (t < c[0].t) return NaN;
       if (t >= c[last].t) return last + (t - c[last].t) / step;
       let lo = 0, hi = last;
       while (lo < hi) {
@@ -479,8 +514,9 @@
       return c[i].t + (c[i + 1].t - c[i].t) * fraction;
     };
     const X = (idx) => {
+      if (!Number.isFinite(idx)) return -999;
       const coord = ts.logicalToCoordinate(idx);
-      return coord != null ? coord : -999;
+      return coord != null && Number.isFinite(coord) ? coord : -999;
     };
     const Y = (price) => {
       const y = p.series.priceToCoordinate(price);
@@ -727,13 +763,13 @@
           const risk = below > 0 ? below : fallback;
           const reward = above > 0 ? above : fallback * 1.45;
           p.temp = {
-            k: tool, a,
+            id: makeDrawingId(), k: tool, a,
             sl: { t: a.t, p: isLong ? a.p - risk : a.p + risk },
             tp: { t: a.t, p: isLong ? a.p + reward : a.p - reward },
             b: { t: widthT, p: a.p }, text: textVal
           };
         } else {
-          p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+          p.temp = { id: makeDrawingId(), k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
         }
         drawing = true;
         freehand = Boolean(spec?.freehand);
