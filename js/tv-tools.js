@@ -400,18 +400,54 @@
         const left = x1, right = Math.max(x2, left + 70);
         const entry = d.a.p;
         const sl = Number.isFinite(d.sl?.p) ? d.sl.p : (isLong ? entry - Math.abs(d.b.p - entry) : entry + Math.abs(d.b.p - entry));
-        const tp = Number.isFinite(d.tp?.p) ? d.tp.p : (isLong ? entry + Math.abs(d.b.p - entry) * 2 : entry - Math.abs(d.b.p - entry) * 2);
+        const tp = Number.isFinite(d.tp?.p) ? d.tp.p : (isLong ? entry + Math.abs(d.b.p - entry) : entry - Math.abs(d.b.p - entry));
         const risk = Math.abs(entry - sl), reward = Math.abs(tp - entry);
         const yE = Y(entry), yTP = Y(tp), ySL = Y(sl);
         const last = m.c && m.c.length ? m.c[m.c.length - 1].c : entry;
         const floating = isLong ? last - entry : entry - last;
         const fmtPrice = (v) => Number.isFinite(v) ? v.toFixed(dec) : '—';
+        const profitTop = Math.min(yE, yTP), profitBottom = Math.max(yE, yTP);
+        const riskTop = Math.min(yE, ySL), riskBottom = Math.max(yE, ySL);
+        // Keep both position zones fixed and translucent. Candle bodies and the
+        // live-price line are composited over the green profit zone below.
         g.fillStyle = 'rgba(34, 211, 166, 0.22)';
-        g.fillRect(left, Math.min(yE, yTP), right - left, Math.abs(yTP - yE));
+        g.fillRect(left, profitTop, right - left, Math.max(1, profitBottom - profitTop));
         g.fillStyle = 'rgba(255, 84, 80, 0.22)';
-        g.fillRect(left, Math.min(yE, ySL), right - left, Math.abs(ySL - yE));
-        g.strokeStyle = '#22d3a6'; g.strokeRect(left, Math.min(yE, yTP), right - left, Math.abs(yTP - yE));
-        g.strokeStyle = '#ff5450'; g.strokeRect(left, Math.min(yE, ySL), right - left, Math.abs(ySL - yE));
+        g.fillRect(left, riskTop, right - left, Math.max(1, riskBottom - riskTop));
+        const candleTop = isLong ? profitTop : riskTop;
+        const candleBottom = isLong ? profitBottom : riskBottom;
+        (m.c || []).forEach((bar) => {
+          const cx = X(Ix(bar.t));
+          if (cx < left || cx > right) return;
+          const bodyTop = Y(Math.max(bar.o, bar.c));
+          const bodyBottom = Y(Math.min(bar.o, bar.c));
+          if (bodyBottom < candleTop || bodyTop > candleBottom) return;
+          const up = bar.c >= bar.o;
+          const candleColor = up ? '#22d3a6' : '#ff5450';
+          g.save();
+          g.strokeStyle = candleColor;
+          g.fillStyle = candleColor;
+          g.lineWidth = 1;
+          const wickTop = Y(bar.h), wickBottom = Y(bar.l);
+          if (wickBottom >= candleTop && wickTop <= candleBottom) {
+            g.beginPath(); g.moveTo(cx, Math.max(candleTop, wickTop)); g.lineTo(cx, Math.min(candleBottom, wickBottom)); g.stroke();
+          }
+          const bodyY = Math.max(candleTop, bodyTop);
+          const bodyH = Math.max(1.5, Math.min(candleBottom, bodyBottom) - bodyY);
+          g.fillRect(cx - 3, bodyY, 6, bodyH);
+          g.restore();
+        });
+        const currentPrice = m.c && m.c.length ? m.c[m.c.length - 1].c : entry;
+        const currentY = Y(currentPrice);
+        if (currentY >= profitTop && currentY <= profitBottom) {
+          g.save();
+          g.strokeStyle = 'rgba(34, 211, 166, 0.9)';
+          g.lineWidth = 1;
+          g.beginPath(); g.moveTo(left, currentY); g.lineTo(right, currentY); g.stroke();
+          g.restore();
+        }
+        g.strokeStyle = '#22d3a6'; g.strokeRect(left, profitTop, right - left, Math.max(1, profitBottom - profitTop));
+        g.strokeStyle = '#ff5450'; g.strokeRect(left, riskTop, right - left, Math.max(1, riskBottom - riskTop));
         g.strokeStyle = 'rgba(255,255,255,.75)'; g.setLineDash([4, 3]);
         g.beginPath(); g.moveTo(left, yE); g.lineTo(right, yE); g.stroke(); g.setLineDash([]);
         g.fillStyle = '#fff';
