@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>FXWINNERS Live Feed</title>
+<link rel="icon" type="image/png" href="assets/fxwinners-logo.png">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#000;--ink:#CFEFFF;--blue:#00BFFF;--line:rgba(0,191,255,.3);color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:500 13px Inter,system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header,#tools{display:flex;gap:6px;padding:8px;align-items:center;overflow-x:auto;flex-shrink:0;border-bottom:1px solid var(--line)}
+a.brand{font:700 17px 'Space Grotesk',sans-serif;color:var(--blue);text-decoration:none;margin-right:8px}
+button,select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:7px 10px;font:inherit;white-space:nowrap;cursor:pointer}
+button.on{background:var(--blue);color:#000}
+:focus-visible{outline:2px solid #fff}
+#state{margin-left:auto;white-space:nowrap}
+main{flex:1;display:flex;min-height:0}
+#tools{flex-direction:column;align-items:stretch;border:0;border-right:1px solid var(--line)}
+#chart{flex:1;min-width:0;min-height:0}
+@media(max-width:640px){main{flex-direction:column}#tools{flex-direction:row;border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="index.html">FXWINNERS</a>
+  <select id="sym" aria-label="Symbol"></select>
+  <span id="tfs"></span>
+  <span id="inds"></span>
+  <span id="state" aria-live="polite">Connecting</span>
+</header>
+<main>
+  <nav id="tools" aria-label="Drawing tools"></nav>
+  <div id="chart"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/klinecharts@10.0.3/dist/umd/klinecharts.min.js"></script>
+<script src="js/feed-config.js"></script>
+<script src="js/icmarkets-feed.js"></script>
+<script src="js/trading-workspace.js"></script>
+</body>
+</html>
