@@ -409,15 +409,42 @@
   }
 
   async function ensureDrawingHistory(p) {
-    if (!p || p.cfg.sym === 'CSV' || p.cfg.session || p.tvMode || !p.bars.length) return;
+    if (!p || p.cfg.sym === 'CSV' || p.cfg.session || p.tvMode || !p.bars.length || p.busy) return;
     const oldest = oldestDrawingAnchor(p);
-    if (!Number.isFinite(oldest)) return;
+    if (!Number.isFinite(oldest) || oldest >= p.bars[0].t) return;
+    const run = p.run;
+    const range = p.chart ? p.chart.timeScale().getVisibleLogicalRange() : null;
+    let cursor = p.bars[0].t;
+    let older = [];
     let pages = 0;
-    while (p.bars.length && oldest < p.bars[0].t && !p.done && pages < 100) {
-      const before = p.bars[0].t;
-      await loadOlder(p);
-      pages++;
-      if (p.bars[0]?.t === before) break;
+    p.busy = true;
+    try {
+      // Accumulate history off-chart, then update the series once. This avoids
+      // repeatedly rebuilding a growing candle series for every historical page.
+      while (oldest < cursor && pages < 100) {
+        const batch = await fetchBars(p.cfg.sym, p.cfg.tf, cursor);
+        if (run !== p.run) return;
+        const valid = batch.filter((bar) => bar.t < cursor);
+        if (!valid.length) { p.done = true; break; }
+        older = mergeBars(older, valid);
+        const next = older[0].t;
+        pages++;
+        if (next >= cursor) { p.done = true; break; }
+        cursor = next;
+        if (cursor <= oldest) break;
+      }
+      if (run !== p.run) return;
+      if (older.length) {
+        p.bars = mergeBars(older, p.bars);
+        idb('put', cacheKey(p.cfg), p.bars);
+        applySeriesData(p, range ? { from: range.from + older.length, to: range.to + older.length } : null);
+      }
+    } catch (e) {
+      // Keep persisted anchors intact. If a provider cannot supply the older
+      // candles, their screen coordinate remains unresolved instead of guessed.
+      setPaneBanner(p, 'Some older drawing anchors could not be loaded: ' + e.message, 'warn');
+    } finally {
+      if (run === p.run) p.busy = false;
     }
     scheduleOverlayRender(p);
   }
