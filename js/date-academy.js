@@ -60,7 +60,7 @@
     const k = [];
     let cur = 62;
 
-    // 1. Lead-in downtrend establishing the prior LH (30 bars before LH0)
+    // 1. Lead-in downtrend establishing the prior LH (15 bars before LH0)
     cur = buildLeg(k, cur, 53, 8, 2.2, rng);
     cur = buildLeg(k, cur, 56, 7, 2.0, rng, { t: 'lh0' });
     const lh0Price = k[k.length - 1].h = 58.2;
@@ -69,7 +69,7 @@
     cur = buildLeg(k, cur, 41.5, 9, 2.4, rng, { t: 'A' });
     k[k.length - 1].l = 39.2;
     const pointAIdx = k.length - 1;
-    // Approach & breakout candle (6 bars after A -> 30 bars since lh0!)
+    // Approach & breakout candle (6 bars after A -> 15 bars since lh0!)
     cur = buildLeg(k, cur, 55.5, 5, 2.0, rng);
     // CHOCH breakout bar closes decisively above lh0
     cur = buildLeg(k, cur, 62.5, 1, 1.4, rng, { t: 'chochBrk' });
@@ -78,7 +78,7 @@
     // 3. Push to Swing High 1 (after CHOCH) — forms the level BOS1 will break
     cur = buildLeg(k, cur, 68.5, 6, 2.1, rng, { t: 'sh1' });
     k[k.length - 1].h = 70.6;
-    // Pullback (9 bars) + rally (5 bars) + BOS1 break bar = 30 bars from sh1!
+    // Pullback (9 bars) + rally (5 bars) + BOS1 break bar = 15 bars from sh1!
     cur = buildLeg(k, cur, 57.0, 8, 2.1, rng);
     cur = buildLeg(k, cur, 66.8, 6, 2.0, rng);
     cur = buildLeg(k, cur, 74.5, 1, 1.5, rng, { t: 'bos1Brk' });
@@ -107,7 +107,7 @@
       topPrice = 110;
     }
 
-    // 5. Expansion top before shift correction (30 bars from B to shift break!)
+    // 5. Expansion top before shift correction (15 bars from B to shift break!)
     const shiftBase = scen == 2 ? 80.5 : 67.6;
     cur = buildLeg(k, cur, topPrice, 6, 2.2, rng, { t: 'top' });
     k[k.length - 1].h = topPrice + 1.8;
@@ -127,7 +127,7 @@
     cur = buildLeg(k, cur, cLow1Val + 2.8, 8, 2.0, rng);
     cur = buildLeg(k, cur, cLow1Val - 3.8, 1, 1.5, rng, { t: 'cbosBrk' });
 
-    // 7. Correction prints Anchor 2 (lowest close) then rallies 30 bars from POC to BREAK it!
+    // 7. Correction prints Anchor 2 (lowest close) then rallies 15 bars from POC to BREAK it!
     const anchor2Target = cLow1Val - 7.0;
     cur = buildLeg(k, cur, anchor2Target, 6, 2.0, rng, { t: 'low' });
     k[k.length - 1].l = anchor2Target - 1.8;
@@ -324,9 +324,9 @@
     // Camera viewport: either full chart OR smooth follow-action window showing >=30 bars each side
     let vStart = 0, vEnd = k.length - 1;
     if (followCam) {
-      const span = 60; // 30 bars on each side of the active candle
-      vEnd = Math.max(span, Math.min(k.length - 1, n + 30));
-      vStart = Math.max(0, vEnd - span);
+      const halfSpan = SIDE_BARS;
+      vEnd = Math.min(k.length - 1, n + halfSpan);
+      vStart = Math.max(0, n - halfSpan);
     }
     const count = Math.max(1, vEnd - vStart + 1);
     const padL = 12, padR = 62, padT = 32, padB = 28;
