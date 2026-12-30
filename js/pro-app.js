@@ -773,11 +773,8 @@
       } else if (drag.end === 'sl' || drag.end === 'tp') {
         sel.d[drag.end] = { t: sel.d[drag.end]?.t ?? m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
       } else if (drag.end === 'a') {
-        const next = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
-        const dpEntry = next.p - o.a.p;
-        sel.d.a = next;
-        if (o.sl) sel.d.sl = { t: o.sl.t, p: o.sl.p + dpEntry };
-        if (o.tp) sel.d.tp = { t: o.tp.t, p: o.tp.p + dpEntry };
+        // Each of the three price anchors is edited independently.
+        sel.d.a = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
       } else {
         sel.d.a = shift(o.a); sel.d.b = shift(o.b);
         if (o.sl) sel.d.sl = shift(o.sl);
