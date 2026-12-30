@@ -946,41 +946,79 @@
     bar.append(manage);
   }
 
+  let dockFlyout = null;
   function renderDock() {
     const dock = $('dock');
     if (!dock) return;
     dock.innerHTML = '';
-    ['cursor', 'trend', 'channel', 'fib', 'long_pos', 'short_pos', 'rect', 'brush', 'text', 'price_range', 'erase'].forEach((id) => {
-      const spec = window.FXWTools.ALL_TOOLS[id]; if (!spec) return;
-      const b = document.createElement('button');
-      b.className = 'dock-btn' + (tool === id ? ' on' : '');
-      b.title = spec.name;
-      b.setAttribute('aria-label', spec.name);
-      b.innerHTML = window.FXWTools.svgIcon(id);
-      b.onclick = () => selectTool(id);
-      dock.append(b);
-    });
 
-    const sep = document.createElement('div'); sep.className = 'dock-sep'; dock.append(sep);
-
-    const addCtrl = (cls, title, svg, fn) => {
+    const groups = [
+      { id: 'cursors', label: 'Cursor & selection', icon: 'cursor' },
+      { id: 'lines', label: 'Trend lines', icon: 'trend' },
+      { id: 'fib', label: 'Fibonacci & Gann', icon: 'fib' },
+      { id: 'patterns', label: 'Patterns & waves', icon: 'elliott_imp' },
+      { id: 'measure', label: 'Prediction & measurement', icon: 'long_pos' },
+      { id: 'shapes', label: 'Shapes & brushes', icon: 'rect' },
+      { id: 'annotations', label: 'Text & annotations', icon: 'text' }
+    ];
+    const cats = window.FXWTools.TOOL_CATEGORIES;
+    const makeButton = (cls, title, icon, fn) => {
       const b = document.createElement('button');
       b.className = 'dock-btn ' + cls;
       b.title = title;
       b.setAttribute('aria-label', title);
-      b.innerHTML = svg;
+      b.innerHTML = icon;
       b.onclick = fn;
-      dock.append(b);
+      return b;
     };
+    const closeFlyout = () => {
+      const old = dock.querySelector('.dock-flyout');
+      if (old) old.remove();
+      dockFlyout = null;
+    };
+    groups.forEach((group) => {
+      const cat = cats.find((x) => x.id === group.id);
+      if (!cat) return;
+      const activeInGroup = cat.tools.some((x) => x.id === tool);
+      const b = makeButton((activeInGroup ? 'on ' : '') + 'dock-group-btn',
+        group.label, window.FXWTools.svgIcon(group.icon), () => {
+          if (dockFlyout === group.id) { closeFlyout(); return; }
+          closeFlyout();
+          dockFlyout = group.id;
+          const fly = document.createElement('div');
+          fly.className = 'dock-flyout';
+          fly.setAttribute('role', 'menu');
+          const head = document.createElement('div');
+          head.className = 'dock-flyout-head';
+          head.textContent = group.label;
+          fly.append(head);
+          cat.tools.forEach((spec) => {
+            const item = makeButton('dock-flyout-item' + (tool === spec.id ? ' on' : ''),
+              spec.name, window.FXWTools.svgIcon(spec.id), () => {
+                selectTool(spec.id); closeFlyout();
+              });
+            const name = document.createElement('span');
+            name.textContent = spec.name;
+            item.append(name);
+            fly.append(item);
+          });
+          dock.append(fly);
+        });
+      dock.append(b);
+    });
 
-    addCtrl('star-dock', 'All Drawing Tools & Favourites', '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4L20.5 9l-4.3 4 1.1 5.8L12 16l-5.3 2.8L7.8 13 3.5 9l5.9-.6z"/></svg>', () => openPanel('toolp'));
-    addCtrl(S.magnet ? 'on' : '', 'Magnet Snap (OHLC)', '<svg viewBox="0 0 24 24"><path d="M6 3v7a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg>', () => { S.magnet = !S.magnet; save(); renderDock(); say(S.magnet ? 'Magnet ON' : 'Magnet OFF'); });
-    addCtrl(S.stayDraw ? 'on' : '', 'Stay in Drawing Mode', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>', () => { S.stayDraw = !S.stayDraw; save(); renderDock(); });
-    addCtrl(S.lockDraw ? 'on' : '', 'Lock All Drawings', '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>', () => { S.lockDraw = !S.lockDraw; save(); renderDock(); });
-    addCtrl(S.hideDraw ? 'on' : '', 'Hide / Show Drawings', '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', () => { S.hideDraw = !S.hideDraw; save(); renderDock(); renderAllOverlays(); });
-    addCtrl('', 'Delete selected drawing', '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></svg>', deleteSelected);
-    addCtrl('', 'Undo Drawing (Ctrl+Z)', '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>', doUndo);
-    addCtrl('', 'Redo Drawing (Ctrl+Y)', '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>', doRedo);
+    const sep = document.createElement('div'); sep.className = 'dock-sep'; dock.append(sep);
+    const controls = [
+      ['star-dock', 'All Drawing Tools & Favourites', '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4L20.5 9l-4.3 4 1.1 5.8L12 16l-5.3 2.8L7.8 13 3.5 9l5.9-.6z"/></svg>', () => openPanel('toolp')],
+      [S.magnet ? 'on' : '', 'Magnet Snap (OHLC)', '<svg viewBox="0 0 24 24"><path d="M6 3v7a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg>', () => { S.magnet = !S.magnet; save(); renderDock(); say(S.magnet ? 'Magnet ON' : 'Magnet OFF'); }],
+      [S.stayDraw ? 'on' : '', 'Stay in Drawing Mode', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>', () => { S.stayDraw = !S.stayDraw; save(); renderDock(); }],
+      [S.lockDraw ? 'on' : '', 'Lock All Drawings', '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>', () => { S.lockDraw = !S.lockDraw; save(); renderDock(); }],
+      [S.hideDraw ? 'on' : '', 'Hide / Show Drawings', '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', () => { S.hideDraw = !S.hideDraw; save(); renderDock(); renderAllOverlays(); }],
+      ['', 'Delete selected drawing', '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></svg>', deleteSelected],
+      ['', 'Undo Drawing (Ctrl+Z)', '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>', doUndo],
+      ['', 'Redo Drawing (Ctrl+Y)', '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>', doRedo]
+    ];
+    controls.forEach(([cls,title,icon,fn]) => dock.append(makeButton(cls,title,icon,fn)));
   }
 
   function doUndo() {
