@@ -649,8 +649,12 @@
       if ((tool === 'long_pos' || tool === 'short_pos') && drawing && p.temp && p.temp.k === tool) {
         const anchor = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
         if (p.posStage === 2) {
-          p.temp.sl = anchor; p.posStage = 3;
-          say('Stop Loss anchor set — position the Take Profit anchor');
+          p.temp.sl = anchor;
+          const risk = Math.abs(p.temp.a.p - anchor.p);
+          const isLong = p.temp.k === 'long_pos';
+          p.temp.tp = { t: anchor.t, p: isLong ? p.temp.a.p + risk : p.temp.a.p - risk };
+          p.posStage = 3;
+          say('Stop Loss set — Take Profit is pre-set to 1:1; click to adjust it');
         } else if (p.posStage === 4) {
           p.temp.tp = anchor; p.posStage = 5;
           say('Take Profit anchor set — release to finish the position tool');
