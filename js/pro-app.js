@@ -645,25 +645,6 @@
         return;
       }
 
-      // Long/Short Position uses three separate price anchors: Entry, SL, TP.
-      if ((tool === 'long_pos' || tool === 'short_pos') && drawing && p.temp && p.temp.k === tool) {
-        const anchor = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
-        if (p.posStage === 2) {
-          p.temp.sl = anchor;
-          const risk = Math.abs(p.temp.a.p - anchor.p);
-          const isLong = p.temp.k === 'long_pos';
-          p.temp.tp = { t: anchor.t, p: isLong ? p.temp.a.p + risk : p.temp.a.p - risk };
-          p.posStage = 3;
-          say('Stop Loss set — Take Profit is pre-set to 1:1; click to adjust it');
-        } else if (p.posStage === 4) {
-          p.temp.tp = anchor; p.posStage = 5;
-          say('Take Profit anchor set — release to finish the position tool');
-        }
-        p.cv.setPointerCapture(e.pointerId);
-        renderOverlay(p);
-        return;
-      }
-
       // Eraser
       if (tool === 'erase') {
         if (S.lockDraw) return say('Drawings are locked');
@@ -708,7 +689,6 @@
             tp: { t: a.t, p: isLong ? a.p + reward : a.p - reward },
             b: { t: widthT, p: a.p }, text: textVal
           };
-          p.posStage = 1;
         } else {
           p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
         }
@@ -726,16 +706,9 @@
       const m = getMapper(p); if (!m) return;
       const pt = { t: m.T(q.x), p: freehand ? m.V(q.y) : m.snapPrice(m.V(q.y), q.x) };
       if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
-        if (p.posStage === 1) {
-          const isLong = p.temp.k === 'long_pos';
-          const initialRisk = Math.abs(p.temp.a.p - p.temp.sl.p);
-          const initialReward = Math.abs(p.temp.tp.p - p.temp.a.p);
-          p.temp.a = pt;
-          p.temp.sl = { t: pt.t, p: isLong ? pt.p - initialRisk : pt.p + initialRisk };
-          p.temp.tp = { t: pt.t, p: isLong ? pt.p + initialReward : pt.p - initialReward };
-          p.temp.b.t = m.T(Math.min(m.pw, q.x + 120));
-        } else if (p.posStage === 3) p.temp.sl = pt;
-        else if (p.posStage === 5) p.temp.tp = pt;
+        // A single pointer gesture places the complete position drawing.
+        // Keep the entry tied to the initial touch; handles become draggable
+        // once the first pointer is released.
       } else {
         if (freehand) p.temp.pts.push(pt);
         p.temp.b = pt;
@@ -755,20 +728,6 @@
 
     const finish = () => {
       if (!drawing || !p.temp) return;
-      if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
-        if (p.posStage === 1) {
-          p.posStage = 2;
-          say('Entry anchor set — click to position Stop Loss');
-          renderOverlay(p); return;
-        }
-        if (p.posStage === 3) {
-          p.posStage = 4;
-          say('Stop Loss set — click to position Take Profit');
-          renderOverlay(p); return;
-        }
-        if (p.posStage === 5) p.posStage = 6;
-        if (p.posStage !== 6) return;
-      }
       drawing = false;
       p.posStage = 0;
       pushUndo(dk(p));
