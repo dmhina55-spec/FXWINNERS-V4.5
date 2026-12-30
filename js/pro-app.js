@@ -797,7 +797,7 @@
     const lockChart = (on) => p.chart?.applyOptions({ handleScroll: !on, handleScale: !on });
     const move = (e) => {
       const m = getMapper(p); if (!drag || !m) return;
-      const q = xy(e), c = m.c, n = c.length - 1, step = TF[p.cfg.tf][1];
+      const q = xy(e);
       // Preserve fractional logical positions when translating drawings. Rounding
       // here snapped every moved anchor to a whole candle and could change its
       // horizontal placement after a zoom or a subsequent redraw.
