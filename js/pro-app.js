@@ -426,7 +426,9 @@
         if (run !== p.run) return;
         const valid = batch.filter((bar) => bar.t < cursor);
         if (!valid.length) { p.done = true; break; }
-        older = mergeBars(older, valid);
+        // Each page is strictly older than the previous cursor, so prepend
+        // without repeatedly sorting the accumulated history.
+        older = valid.concat(older);
         const next = older[0].t;
         pages++;
         if (next >= cursor) { p.done = true; break; }
