@@ -406,6 +406,7 @@
         const last = m.c && m.c.length ? m.c[m.c.length - 1].c : entry;
         const floating = isLong ? last - entry : entry - last;
         const fmtPrice = (v) => Number.isFinite(v) ? v.toFixed(dec) : '—';
+        g.fillStyle = 'rgba(34, 211, 166, 0.22)';
         g.fillRect(left, Math.min(yE, yTP), right - left, Math.abs(yTP - yE));
         g.fillStyle = 'rgba(255, 84, 80, 0.22)';
         g.fillRect(left, Math.min(yE, ySL), right - left, Math.abs(ySL - yE));
@@ -419,7 +420,6 @@
         g.fillText(`TP Δ +${fmtPrice(reward)} · SL Δ -${fmtPrice(risk)}`, left + 6, Math.max(yE, yTP, ySL) + 14);
         g.fillStyle = floating >= 0 ? '#22d3a6' : '#ff7772';
         g.fillText(`FLOAT Δ ${floating >= 0 ? '+' : ''}${fmtPrice(floating)}`, left + 6, yE + (isLong ? 15 : -7));
-        g.fillText(`FLOAT ${floating >= 0 ? '+' : ''}${fmt(floating)} pips/pts`, left + 6, yE + (isLong ? 15 : -7));
         // The right-edge grip changes time width only; price anchors remain independent.
         g.fillStyle = '#07121a'; g.strokeStyle = '#4DD9FF'; g.lineWidth = 1.5;
         g.fillRect(right - 4, yE - 7, 8, 14); g.strokeRect(right - 4, yE - 7, 8, 14);
