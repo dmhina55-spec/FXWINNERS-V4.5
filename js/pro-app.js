@@ -101,15 +101,26 @@
   let btTab = 'trade'; // 'trade' | 'perf' | 'journal'
 
   const dk = (p) => { const i = panes.indexOf(p); return i > 0 ? p.cfg.sym + '#' + i : p.cfg.sym; };
+  const makeDrawingId = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : 'fxw-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
+  function ensureDrawingIds() {
+    let changed = false;
+    Object.values(S.draw || {}).forEach((list) => (Array.isArray(list) ? list : []).forEach((d) => {
+      if (d && !d.id) { d.id = makeDrawingId(); changed = true; }
+    }));
+    return changed;
+  }
   let panelMin = false, barMin = false;
   let sel = null, wsTimer = null, syncing = false;
   const say = (t) => { const el = $('msg'); if (el) el.textContent = t; };
   function save() {
+    ensureDrawingIds();
     if (!store.set('fxw_auto', JSON.stringify(S)) || !store.set('fxw_paper', JSON.stringify(acct))) {
       say('Storage full/blocked');
     }
     if (S.wsId) { clearTimeout(wsTimer); wsTimer = setTimeout(flushWs, 800); }
   }
+
+  if (ensureDrawingIds()) store.set('fxw_auto', JSON.stringify(S));
 
   function flushWs() {
     clearTimeout(wsTimer);
@@ -383,6 +394,64 @@
     }
     p.busy = false;
     applySeriesData(p, pendingRange);
+    await ensureDrawingHistory(p);
+  }
+
+  function oldestDrawingAnchor(p) {
+    const list = S.draw[dk(p)] || [];
+    let oldest = Infinity;
+    const add = (q) => { if (q && Number.isFinite(q.t)) oldest = Math.min(oldest, q.t); };
+    list.forEach((d) => {
+      add(d.a); add(d.b); add(d.sl); add(d.tp);
+      if (Array.isArray(d.pts)) d.pts.forEach(add);
+    });
+    return oldest;
+  }
+
+  async function ensureDrawingHistory(p) {
+    if (!p || p.cfg.sym === 'CSV' || p.cfg.session || p.tvMode || !p.bars.length || p.busy) return;
+    const oldest = oldestDrawingAnchor(p);
+    if (!Number.isFinite(oldest) || oldest >= p.bars[0].t) return;
+    const run = p.run;
+    const range = p.chart ? p.chart.timeScale().getVisibleLogicalRange() : null;
+    let cursor = p.bars[0].t;
+    let older = [];
+    let pages = 0;
+    p.busy = true;
+    try {
+      // Accumulate history off-chart, then update the series once. This avoids
+      // repeatedly rebuilding a growing candle series for every historical page.
+      while (oldest < cursor && pages < 100) {
+        const batch = await fetchBars(p.cfg.sym, p.cfg.tf, cursor);
+        if (run !== p.run) return;
+        const valid = batch.filter((bar) => bar.t < cursor);
+        if (!valid.length) { p.done = true; break; }
+        // Each page is strictly older than the previous cursor, so prepend
+        // without repeatedly sorting the accumulated history.
+        older = valid.concat(older);
+        const next = older[0].t;
+        pages++;
+        if (next >= cursor) { p.done = true; break; }
+        cursor = next;
+        if (cursor <= oldest) break;
+      }
+      if (run !== p.run) return;
+      if (older.length) {
+        p.bars = mergeBars(older, p.bars);
+        idb('put', cacheKey(p.cfg), p.bars);
+        applySeriesData(p, range ? { from: range.from + older.length, to: range.to + older.length } : null);
+      }
+      if (oldest < cursor && pages >= 100) {
+        setPaneBanner(p, 'Drawing history limit reached; some older anchors remain outside loaded data.', 'warn');
+      }
+    } catch (e) {
+      // Keep persisted anchors intact. If a provider cannot supply the older
+      // candles, their screen coordinate remains unresolved instead of guessed.
+      setPaneBanner(p, 'Some older drawing anchors could not be loaded: ' + e.message, 'warn');
+    } finally {
+      if (run === p.run) p.busy = false;
+    }
+    scheduleOverlayRender(p);
   }
 
   async function loadOlder(p) {
@@ -459,8 +528,10 @@
     const ph = Math.max(10, pane?.height || p.cv.clientHeight - ts.height());
 
     const Ix = (t) => {
-      if (t <= c[0].t) return (t - c[0].t) / step;
       const last = c.length - 1;
+      // Historical anchors are never extrapolated from a nominal bar duration;
+      // market closures and missing candles make that mapping inaccurate.
+      if (t < c[0].t) return NaN;
       if (t >= c[last].t) return last + (t - c[last].t) / step;
       let lo = 0, hi = last;
       while (lo < hi) {
@@ -479,8 +550,9 @@
       return c[i].t + (c[i + 1].t - c[i].t) * fraction;
     };
     const X = (idx) => {
+      if (!Number.isFinite(idx)) return -999;
       const coord = ts.logicalToCoordinate(idx);
-      return coord != null ? coord : -999;
+      return coord != null && Number.isFinite(coord) ? coord : -999;
     };
     const Y = (price) => {
       const y = p.series.priceToCoordinate(price);
@@ -490,8 +562,12 @@
       const val = p.series.coordinateToPrice(y);
       return val != null ? val : c[c.length - 1].c;
     };
-    const T = (x) => {
+    const logicalAtX = (x) => {
       const logical = ts.coordinateToLogical(x);
+      return Number.isFinite(logical) ? logical : null;
+    };
+    const T = (x) => {
+      const logical = logicalAtX(x);
       return logical == null ? c[c.length - 1].t : timeAt(logical);
     };
     const snapPrice = (rawP, x) => {
@@ -502,7 +578,7 @@
       if (!k) return rawP;
       return [k.o, k.h, k.l, k.c].reduce((best, v) => (Math.abs(v - rawP) < Math.abs(best - rawP) ? v : best), k.c);
     };
-    return { X, Y, V, T, Ix, timeAt, snapPrice, pw, ph, c };
+    return { X, Y, V, T, Ix, timeAt, logicalAtX, snapPrice, pw, ph, c };
   }
 
   function renderOverlay(p) {
@@ -707,6 +783,11 @@
         if (S.lockDraw) return say('Drawings are locked');
         const spec = window.FXWTools.ALL_TOOLS[tool];
         const a = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+        if (tool === 'long_pos' || tool === 'short_pos') {
+          const logical = m.logicalAtX(q.x);
+          const index = logical == null ? -1 : Math.max(0, Math.min(m.c.length - 1, Math.round(logical)));
+          if (index >= 0 && m.c[index]) a.t = m.c[index].t;
+        }
         let textVal;
         if (spec && ['text', 'anchored_text', 'note', 'price_note', 'callout'].includes(tool)) {
           textVal = prompt('Enter label text:', tool === 'note' ? 'DATE Setup' : 'Key Level');
@@ -727,13 +808,13 @@
           const risk = below > 0 ? below : fallback;
           const reward = above > 0 ? above : fallback * 1.45;
           p.temp = {
-            k: tool, a,
+            id: makeDrawingId(), k: tool, a,
             sl: { t: a.t, p: isLong ? a.p - risk : a.p + risk },
             tp: { t: a.t, p: isLong ? a.p + reward : a.p - reward },
             b: { t: widthT, p: a.p }, text: textVal
           };
         } else {
-          p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+          p.temp = { id: makeDrawingId(), k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
         }
         drawing = true;
         freehand = Boolean(spec?.freehand);
@@ -802,7 +883,9 @@
       // here snapped every moved anchor to a whole candle and could change its
       // horizontal placement after a zoom or a subsequent redraw.
       const at = (i) => m.timeAt(i);
-      const di = m.Ix(m.T(q.x)) - m.Ix(m.T(drag.q.x)), dp = m.V(q.y) - m.V(drag.q.y);
+      const fromLogical = m.logicalAtX(drag.q.x), toLogical = m.logicalAtX(q.x);
+      if (fromLogical == null || toLogical == null) return;
+      const di = toLogical - fromLogical, dp = m.V(q.y) - m.V(drag.q.y);
       const shift = (z) => z ? ({ t: at(m.Ix(z.t) + di), p: z.p + dp }) : z;
       const o = drag.orig;
       if (drag.end === 'width') {
@@ -826,6 +909,7 @@
       if (drag.moved) save(); else undoStack.pop();
       drag = null; lockChart(false);
       removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      if (sel && sel.p === p) ensureDrawingHistory(p);
     };
     p.el.addEventListener('pointerdown', (e) => {
       if (picking || (tool !== 'cursor' && tool !== 'dot') || S.hideDraw) return;
