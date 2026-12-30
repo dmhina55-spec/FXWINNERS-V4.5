@@ -690,10 +690,10 @@
 
       // Eraser
       if (tool === 'erase') {
-        if (S.lockDraw) return say('Drawings are locked');
+        // Locking prevents edits and movement, but never prevents deletion.
         const list = S.draw[dk(p)] || [];
         const hit = window.FXWTools.hitTest(list, m, q.x, q.y);
-        if (hit >= 0 && !list[hit].locked) {
+        if (hit >= 0) {
           pushUndo(dk(p));
           list.splice(hit, 1);
           save(); renderAllOverlays();
@@ -825,7 +825,7 @@
       removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
     };
     p.el.addEventListener('pointerdown', (e) => {
-      if (picking || (tool !== 'cursor' && tool !== 'dot') || S.lockDraw || S.hideDraw) return;
+      if (picking || (tool !== 'cursor' && tool !== 'dot') || S.hideDraw) return;
       const m = getMapper(p); if (!m) return;
       const q = xy(e), list = S.draw[dk(p)] || [];
       const near = (z) => Math.hypot(q.x - m.X(m.Ix(z.t)), q.y - m.Y(z.p)) < 16;
@@ -853,8 +853,10 @@
       if (!d) return;
       e.stopPropagation(); e.preventDefault();
       setActive(panes.indexOf(p));
+      // Allow selecting locked drawings so they can be deleted, but keep
+      // their geometry immutable while either lock is active.
+      if (S.lockDraw || d.locked) return;
       pushUndo(dk(p));
-      if (d.locked) return void undoStack.pop();
       drag = { q, end, orig: JSON.parse(JSON.stringify(d)) };
       lockChart(true);
       addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
@@ -871,8 +873,7 @@
   function deleteSelected() {
     const list = sel && S.draw[dk(sel.p)];
     const i = list ? list.indexOf(sel.d) : -1;
-    if (i >= 0 && list[i].locked) return say('Unlock the drawing first');
-    if (i < 0 || S.lockDraw) return say('Tap a drawing first (cursor tool)');
+    if (i < 0) return say('Tap a drawing first (cursor tool)');
     pushUndo(dk(sel.p)); list.splice(i, 1); sel = null; save(); renderAllOverlays();
   }
 
