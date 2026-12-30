@@ -251,18 +251,20 @@
         const k = param.time ? visibleBars(q).filter((x) => x.t <= param.time).pop() : null;
         if (k) q.chart.setCrosshairPosition(k.c, k.t, q.series); else q.chart.clearCrosshairPosition();
       });
-      if (param && param.point) hoverX = param.point.x;
-      scheduleOverlayRender(p);
-      if (picking) renderOverlay(p);
+      if (picking && param && param.point) {
+        hoverX = param.point.x;
+        scheduleOverlayRender(p);
+      }
       const bar = param && param.seriesData ? param.seriesData.get(p.series) : null;
       if (bar) updateOHLC(p, bar);
     });
 
-    // Vertical price-axis drags, wheel zoom, and touch/pinch gestures do not
-    // necessarily emit a time-range event. Listen on the chart's own element
-    // and coalesce all such updates into one overlay paint per animation frame.
+    // Horizontal pan/zoom is covered by the visible-range subscription.
+    // Keep only low-frequency completion/resize hooks here; pointermove and
+    // touchmove fire continuously during ordinary browsing and duplicate the
+    // chart library's own rendering work.
     const chartEl = p.chart.chartElement ? p.chart.chartElement() : p.host;
-    ['pointermove', 'pointerup', 'wheel', 'touchmove', 'touchend'].forEach((type) => {
+    ['pointerup', 'wheel', 'touchend'].forEach((type) => {
       chartEl.addEventListener(type, () => scheduleOverlayRender(p), { passive: true });
     });
     p.chart.timeScale().subscribeSizeChange(() => scheduleOverlayRender(p));
@@ -428,8 +430,15 @@
   }, 3000);
 
   /* ---------- Unified Drawing Overlay Mapper (Synced to Lightweight Charts) ---------- */
+  function hasOverlayContent(p) {
+    if (picking || p.temp || (rp && rp.pane === p && cutAgainMode)) return true;
+    if (S.hideDraw) return false;
+    const list = S.draw[dk(p)] || [];
+    return list.length > 0 || Boolean(sel && sel.p === p);
+  }
+
   function scheduleOverlayRender(p) {
-    if (!p || !p.cv || p._overlayFrame) return;
+    if (!p || !p.cv || p._overlayFrame || !hasOverlayContent(p)) return;
     p._overlayFrame = requestAnimationFrame(() => {
       p._overlayFrame = 0;
       renderOverlay(p);
@@ -500,6 +509,13 @@
     if (!p.cv) return;
     const W = p.cv.clientWidth, H = p.cv.clientHeight;
     if (!W || !H) return;
+    if (!hasOverlayContent(p)) {
+      if (p._overlayPainted) {
+        p.cv.getContext('2d').clearRect(0, 0, W, H);
+        p._overlayPainted = false;
+      }
+      return;
+    }
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
     if (p.cv.width !== bw || p.cv.height !== bh) {
@@ -508,6 +524,7 @@
     const g = p.cv.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
+    p._overlayPainted = true;
     if (p.tvMode || !p.chart || !p.series) return;
 
     const m = getMapper(p);
@@ -882,7 +899,7 @@
       el.append(host, cv, ohlc, banner);
       el.addEventListener('pointerdown', () => setActive(i));
       $('grid').append(el);
-      const p = { el, host, cv, ohlc, banner, cfg: S.panes[i], bars: [], run: 0, chart: null, series: null, priceLines: [], _overlayFrame: 0 };
+      const p = { el, host, cv, ohlc, banner, cfg: S.panes[i], bars: [], run: 0, chart: null, series: null, priceLines: [], _overlayFrame: 0, _overlayPainted: false };
       panes.push(p);
       if (window.ResizeObserver) {
         p.overlayResizeObserver = new ResizeObserver(() => scheduleOverlayRender(p));
