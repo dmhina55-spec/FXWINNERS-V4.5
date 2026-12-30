@@ -693,7 +693,8 @@
           // Establish visible, equal-distance SL/TP on the first anchor.
           // A screen-space offset keeps the initial 1:1 size stable across zoom.
           const isLong = tool === 'long_pos';
-          const defaultRisk = Math.abs(m.V(q.y) - m.V(Math.min(m.ph, q.y + 40)));
+          const riskY = q.y + 40 <= m.ph ? q.y + 40 : Math.max(0, q.y - 40);
+          const defaultRisk = Math.abs(m.V(q.y) - m.V(riskY));
           const risk = defaultRisk > 0 ? defaultRisk : Math.max(Math.abs(a.p) * 0.0001, 0.00001);
           p.temp = {
             k: tool, a,
