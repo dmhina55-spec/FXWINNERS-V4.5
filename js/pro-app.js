@@ -51,6 +51,7 @@
   };
 
   const REPLAY_SPEEDS = [
+    { label: '0.5x', ms: 2000 },
     { label: '1x', ms: 1000 },
     { label: '2x', ms: 500 },
     { label: '3x', ms: 333 },
@@ -99,11 +100,22 @@
   let redoStack = [];
   let btTab = 'trade'; // 'trade' | 'perf' | 'journal'
 
+  const dk = (p) => { const i = panes.indexOf(p); return i > 0 ? p.cfg.sym + '#' + i : p.cfg.sym; };
+  let sel = null, wsTimer = null, syncing = false;
   const say = (t) => { const el = $('msg'); if (el) el.textContent = t; };
   function save() {
     if (!store.set('fxw_auto', JSON.stringify(S)) || !store.set('fxw_paper', JSON.stringify(acct))) {
       say('Storage full/blocked');
     }
+    if (S.wsId) { clearTimeout(wsTimer); wsTimer = setTimeout(flushWs, 800); }
+  }
+
+  function flushWs() {
+    clearTimeout(wsTimer);
+    if (!S.wsId || !panes.length) return Promise.resolve();
+    const patch = captureProLayout('');
+    delete patch.name;
+    return window.FXWLayouts.update(S.wsId, patch).catch((e) => say('Workspace not saved: ' + e.message));
   }
 
   /* ---------- IndexedDB Candle/Session Cache ---------- */
@@ -155,7 +167,7 @@
   const smaA = (c, n) => { let s = 0; return c.map((x, i) => { s += x.c; if (i >= n) s -= c[i - n].c; return i >= n - 1 ? s / n : null; }); };
 
   function visibleBars(p) {
-    if (!rp || rp.pane !== p || cutAgainMode) return p.bars;
+    if (!rp || (cutAgainMode && rp.pane === p)) return p.bars;
     const step = TF[p.cfg.tf][1];
     return p.bars.filter((x) => x.t + step <= rp.now);
   }
@@ -225,8 +237,19 @@
         loadOlder(p);
       }
       renderOverlay(p);
+      if (S.sync && !syncing && panes[S.active] === p) {
+        const r = p.chart.timeScale().getVisibleRange();
+        syncing = true;
+        if (r) panes.forEach((q) => { if (q !== p && q.chart) try { q.chart.timeScale().setVisibleRange(r); } catch (e) {} });
+        requestAnimationFrame(() => (syncing = false));
+      }
     });
     p.chart.subscribeCrosshairMove((param) => {
+      if (S.sync && panes[S.active] === p) panes.forEach((q) => {
+        if (q === p || !q.chart) return;
+        const k = param.time ? visibleBars(q).filter((x) => x.t <= param.time).pop() : null;
+        if (k) q.chart.setCrosshairPosition(k.c, k.t, q.series); else q.chart.clearCrosshairPosition();
+      });
       if (param && param.point) hoverX = param.point.x;
       if (picking) renderOverlay(p);
       const bar = param && param.seriesData ? param.seriesData.get(p.series) : null;
@@ -252,7 +275,7 @@
   function applySeriesData(p, pendingRange = null) {
     if (!p.chart || !p.series) return;
     const c = visibleBars(p);
-    if (!c.length) return;
+    if (!c.length) { p.series.setData([]); if (p.emaSeries) p.emaSeries.setData([]); if (p.smaSeries) p.smaSeries.setData([]); p.series.setMarkers([]); renderOverlay(p); return; }
     const lwData = c.map((b) => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }));
     p.series.setData(lwData);
     updateOHLC(p, lwData[lwData.length - 1]);
@@ -469,8 +492,12 @@
 
     // Draw saved + active drawing objects (unless hidden)
     if (!S.hideDraw) {
-      const list = (S.draw[p.cfg.sym] || []).concat(p.temp ? [p.temp] : []);
+      const list = (S.draw[dk(p)] || []).concat(p.temp ? [p.temp] : []);
       for (const d of list) window.FXWTools.drawShape(g, d, m, dec, m.pw, m.ph);
+      if (sel && sel.p === p && list.includes(sel.d)) {
+        g.fillStyle = '#fff';
+        [sel.d.a, sel.d.b].forEach((q) => g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10));
+      }
     }
 
     // Current Replay Cut marker when re-cutting
@@ -542,10 +569,10 @@
       // Eraser
       if (tool === 'erase') {
         if (S.lockDraw) return say('Drawings are locked');
-        const list = S.draw[p.cfg.sym] || [];
+        const list = S.draw[dk(p)] || [];
         const hit = window.FXWTools.hitTest(list, m, q.x, q.y);
         if (hit >= 0) {
-          pushUndo(p.cfg.sym);
+          pushUndo(dk(p));
           list.splice(hit, 1);
           save(); renderAllOverlays();
           say('Drawing removed');
@@ -585,8 +612,8 @@
     const finish = () => {
       if (!drawing || !p.temp) return;
       drawing = false;
-      pushUndo(p.cfg.sym);
-      (S.draw[p.cfg.sym] = S.draw[p.cfg.sym] || []).push(p.temp);
+      pushUndo(dk(p));
+      (S.draw[dk(p)] = S.draw[dk(p)] || []).push(p.temp);
       p.temp = null;
       save();
       if (!S.stayDraw) tool = 'cursor';
@@ -597,6 +624,62 @@
     };
     p.cv.addEventListener('pointerup', finish);
     p.cv.addEventListener('pointercancel', finish);
+  }
+
+  function bindEdit(p) {
+    let drag = null;
+    const xy = (e) => { const r = p.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const lockChart = (on) => p.chart?.applyOptions({ handleScroll: !on, handleScale: !on });
+    const move = (e) => {
+      const m = getMapper(p); if (!drag || !m) return;
+      const q = xy(e), c = m.c, n = c.length - 1, step = TF[p.cfg.tf][1];
+      const at = (i) => (i < 0 ? c[0].t + i * step : i > n ? c[n].t + (i - n) * step : c[Math.round(i)].t);
+      const di = m.Ix(m.T(q.x)) - m.Ix(m.T(drag.q.x)), dp = m.V(q.y) - m.V(drag.q.y);
+      const shift = (z) => ({ t: at(m.Ix(z.t) + di), p: z.p + dp });
+      const o = drag.orig;
+      if (drag.end) sel.d[drag.end] = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+      else { sel.d.a = shift(o.a); sel.d.b = shift(o.b); if (o.pts) sel.d.pts = o.pts.map(shift); }
+      drag.moved = true;
+      renderOverlay(p);
+    };
+    const up = () => {
+      if (!drag) return;
+      if (drag.moved) save(); else undoStack.pop();
+      drag = null; lockChart(false);
+      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    };
+    p.el.addEventListener('pointerdown', (e) => {
+      if (picking || (tool !== 'cursor' && tool !== 'dot') || S.lockDraw || S.hideDraw) return;
+      const m = getMapper(p); if (!m) return;
+      const q = xy(e), list = S.draw[dk(p)] || [];
+      const near = (z) => Math.hypot(q.x - m.X(m.Ix(z.t)), q.y - m.Y(z.p)) < 16;
+      const own = sel && sel.p === p && list.includes(sel.d) ? sel.d : null;
+      let end = own && !own.pts ? (near(own.b) ? 'b' : near(own.a) ? 'a' : null) : null;
+      const d = end ? own : list[window.FXWTools.hitTest(list, m, q.x, q.y)];
+      sel = d ? { p, d } : null;
+      renderAllOverlays();
+      if (!d) return;
+      e.stopPropagation(); e.preventDefault();
+      setActive(panes.indexOf(p));
+      pushUndo(dk(p));
+      drag = { q, end, orig: JSON.parse(JSON.stringify(d)) };
+      lockChart(true);
+      addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    }, true);
+    p.el.addEventListener('touchmove', (e) => { if (drag) { e.preventDefault(); e.stopPropagation(); } }, { passive: false, capture: true });
+    p.el.addEventListener('dblclick', () => {
+      if (!sel || sel.p !== p || sel.d.text === undefined || S.lockDraw) return;
+      const t = prompt('Edit label:', sel.d.text);
+      if (t === null) return;
+      pushUndo(dk(p)); sel.d.text = t; save(); renderOverlay(p);
+    });
+  }
+
+  function deleteSelected() {
+    const list = sel && S.draw[dk(sel.p)];
+    const i = list ? list.indexOf(sel.d) : -1;
+    if (i < 0 || S.lockDraw) return say('Tap a drawing first (cursor tool)');
+    pushUndo(dk(sel.p)); list.splice(i, 1); sel = null; save(); renderAllOverlays();
   }
 
   /* ---------- Multi-Pane Grid, Left Dock & Floating Top Favourites Bar ---------- */
@@ -620,12 +703,13 @@
       const p = { el, host, cv, ohlc, banner, cfg: S.panes[i], bars: [], run: 0, chart: null, series: null, priceLines: [] };
       panes.push(p);
       bindOverlay(p);
+      bindEdit(p);
     }
     shape();
     S.active = Math.min(S.active, S.layout - 1);
     setActive(S.active);
     updateCanvasInteractivity();
-    panes.forEach((p) => loadPane(p));
+    return Promise.all(panes.map((p) => loadPane(p)));
   }
 
   function shape() {
@@ -728,6 +812,7 @@
     addCtrl(S.stayDraw ? 'on' : '', 'Stay in Drawing Mode', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>', () => { S.stayDraw = !S.stayDraw; save(); renderDock(); });
     addCtrl(S.lockDraw ? 'on' : '', 'Lock All Drawings', '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>', () => { S.lockDraw = !S.lockDraw; save(); renderDock(); });
     addCtrl(S.hideDraw ? 'on' : '', 'Hide / Show Drawings', '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', () => { S.hideDraw = !S.hideDraw; save(); renderDock(); renderAllOverlays(); });
+    addCtrl('', 'Delete selected drawing', '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></svg>', deleteSelected);
     addCtrl('', 'Undo Drawing (Ctrl+Z)', '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>', doUndo);
     addCtrl('', 'Redo Drawing (Ctrl+Y)', '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>', doRedo);
   }
@@ -749,6 +834,8 @@
     if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); deleteSelected(); }
+    else if (e.key === 'Escape' && sel) { sel = null; renderAllOverlays(); }
     else if (e.key === 'Escape' && picking) { picking = false; cutAgainMode = false; updateCanvasInteractivity(); renderAllOverlays(); say('Cut cancelled'); }
   });
 
@@ -797,7 +884,8 @@
       ...REPLAY_SPEEDS.map((sp) => mk(sp.label, () => setSpeed(sp.ms, sp.label), rp.speedLabel === sp.label ? 'on' : '')),
       info,
       mk('Tracker', () => { btTab = 'perf'; openPanel('replay'); }),
-      mk('Exit', () => { endReplay(); $('panel').style.display = 'none'; }, 'danger')
+      mk('Reset', resetReplay),
+      mk('Stop', () => { endReplay(); $('panel').style.display = 'none'; }, 'danger')
     );
   }
 
@@ -823,7 +911,10 @@
     const step = TF[p.cfg.tf][1];
     rp = { pane: p, now: cutTime + step, firstCut: cutTime, ms: 1000, speedLabel: '1x', timer: null };
     updateCanvasInteractivity();
-    applySeriesData(p);
+    panes.forEach((q) => applySeriesData(q));
+    panes.filter((q) => q !== p).forEach(async (q) => {
+      for (let i = 0; i < 15 && rp && !q.done && q.bars.length && q.bars[0].t > cutTime; i++) await loadOlder(q);
+    });
     updateReplayBar();
     say('Historical Replay active — select speed 1x to 10x below');
   }
@@ -845,9 +936,10 @@
     cutAgainMode = false;
     const step = TF[p.cfg.tf][1];
     rp.now = newCutTime + step;
+    rp.firstCut = newCutTime;
     acct.pos = acct.pos.filter((pos) => (pos.barT || 0) <= newCutTime);
     updateCanvasInteractivity();
-    applySeriesData(p);
+    panes.forEach((q) => applySeriesData(q));
     updateReplayBar();
     say('Re-cut historical replay bar');
   }
@@ -860,6 +952,14 @@
     const targetIdx = Math.max(5, Math.min(bars.length - 1, visCount - 1 + delta));
     rp.now = bars[targetIdx].t + d;
     if (delta < 0) acct.pos = acct.pos.filter((pos) => (pos.barT || 0) <= bars[targetIdx].t);
+    afterReplayStep();
+  }
+
+  function resetReplay() {
+    if (!rp) return;
+    clearInterval(rp.timer); rp.timer = null;
+    rp.now = rp.firstCut + TF[rp.pane.cfg.tf][1];
+    acct.pos = acct.pos.filter((x) => (x.barT || 0) <= rp.firstCut);
     afterReplayStep();
   }
 
@@ -891,7 +991,7 @@
     rp = null; picking = false; cutAgainMode = false;
     updateCanvasInteractivity();
     save(); updateReplayBar(); say('Returned to live chart');
-    if (oldPane) loadPane(oldPane);
+    if (oldPane) panes.forEach((q) => loadPane(q));
   }
 
   function nextBar() {
@@ -954,7 +1054,7 @@
 
   function afterReplayStep() {
     save();
-    if (rp) applySeriesData(rp.pane);
+    if (rp) panes.forEach((q) => applySeriesData(q));
     updateReplayBar();
     // Avoid wiping focused inputs while typing in the order ticket
     const P = $('panel');
@@ -980,11 +1080,25 @@
       panes: S.panes,
       favTool: S.favTool,
       favTF: S.favTF,
+      sync: Boolean(S.sync),
+      replay: rp ? { pane: panes.indexOf(rp.pane), cut: rp.firstCut, now: rp.now } : null,
       toolbarPrefs: { magnet: S.magnet, stayDraw: S.stayDraw, hideDraw: S.hideDraw, lockDraw: S.lockDraw },
     };
   }
 
-  function applyProLayout(ly) {
+  function restoreReplay(r) {
+    const p = r && panes[r.pane];
+    if (!p || !p.bars.length) return false;
+    startReplay(p, r.cut); rp.now = r.now; afterReplayStep();
+    return true;
+  }
+
+  async function applyProLayout(ly) {
+    await flushWs();
+    S.wsId = null;
+    endReplay();
+    ly = (await window.FXWLayouts.get(ly.id)) || ly;
+    S.sync = Boolean(ly.sync);
     if (ly.layoutCount) S.layout = ly.layoutCount;
     if (Array.isArray(ly.panes) && ly.panes.length) S.panes = JSON.parse(JSON.stringify(ly.panes));
     else if (ly.symbol) S.panes = [{ sym: ly.symbol, tf: ly.timeframe || 'M15', ind: {} }];
@@ -996,10 +1110,11 @@
     save();
     renderDock();
     renderFavBar();
-    build();
-    if (ly.visibleRange && panes[0]) {
-      setTimeout(() => loadPane(panes[0], ly.visibleRange), 120);
-    }
+    await build();
+    if (restoreReplay(ly.replay)) {}
+    else if (ly.visibleRange && panes[0]?.chart) panes[0].chart.timeScale().setVisibleLogicalRange(ly.visibleRange);
+    S.wsId = ly.id;
+    save();
     say(`Loaded layout: ${ly.name}`);
   }
 
@@ -1099,8 +1214,8 @@
         }),
         btn('Clear Drawings on ' + active().cfg.sym, () => {
           if (!confirm(`Clear all drawings on ${active().cfg.sym}?`)) return;
-          pushUndo(active().cfg.sym);
-          delete S.draw[active().cfg.sym];
+          pushUndo(dk(active()));
+          delete S.draw[dk(active())];
           save(); renderAllOverlays();
         }, 'danger')
       );
@@ -1124,11 +1239,12 @@
       const nameIn = document.createElement('input');
       nameIn.placeholder = 'Layout name (e.g. BTC 15m DATE)';
       nameIn.style.flex = '1'; nameIn.style.minWidth = '180px';
-      row(nameIn, btn('Save New Layout', async () => {
+      row(btn('Sync charts: ' + (S.sync ? 'on' : 'off'), () => { S.sync = !S.sync; save(); openPanel('layouts'); }, S.sync ? 'on' : ''), txt(S.wsId ? 'Auto-save is on for the open workspace' : 'Save or load a workspace to turn on auto-save'));
+      row(nameIn, btn('Save as', async () => {
         const nm = nameIn.value.trim();
         if (!nm) return say('Enter a layout name first');
         try {
-          await window.FXWLayouts.save(captureProLayout(nm));
+          S.wsId = (await window.FXWLayouts.save(captureProLayout(nm))).id; save();
           nameIn.value = '';
           say(`Saved layout "${nm}" to IndexedDB`);
           openPanel('layouts');
@@ -1166,6 +1282,7 @@
             }),
             btn('Delete', async () => {
               if (!confirm(`Delete layout "${ly.name}" permanently?`)) return;
+              if (S.wsId === ly.id) { clearTimeout(wsTimer); S.wsId = null; save(); }
               await window.FXWLayouts.remove(ly.id);
               say(`Deleted "${ly.name}"`); openPanel('layouts');
             }, 'danger')
@@ -1418,7 +1535,13 @@
 
   renderDock();
   renderFavBar();
-  build();
+  const lastWs = S.wsId;
+  S.wsId = null; // no auto-save until the workspace is restored
+  build().then(async () => {
+    const ly = lastWs && (await window.FXWLayouts.get(lastWs));
+    if (ly) { restoreReplay(ly.replay); S.wsId = lastWs; }
+  });
+  addEventListener('pagehide', flushWs);
 
   // Direct destination hash handling (from Homepage Feature Tour!)
   const h = location.hash.replace('#', '').toLowerCase();

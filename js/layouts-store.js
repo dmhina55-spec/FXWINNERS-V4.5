@@ -78,6 +78,8 @@
         hideDraw: false,
         lockDraw: false,
       },
+      sync: Boolean(raw.sync),
+      replay: cloneSafe(raw.replay) || null,
       notes: String(raw.notes || '').slice(0, 500),
       createdAt: raw.createdAt || now,
       updatedAt: now,
