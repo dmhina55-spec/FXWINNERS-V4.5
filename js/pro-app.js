@@ -439,6 +439,9 @@
         idb('put', cacheKey(p.cfg), p.bars);
         applySeriesData(p, range ? { from: range.from + older.length, to: range.to + older.length } : null);
       }
+      if (oldest < cursor && pages >= 100) {
+        setPaneBanner(p, 'Drawing history limit reached; some older anchors remain outside loaded data.', 'warn');
+      }
     } catch (e) {
       // Keep persisted anchors intact. If a provider cannot supply the older
       // candles, their screen coordinate remains unresolved instead of guessed.
