@@ -414,8 +414,8 @@
         g.fillRect(left, profitTop, right - left, Math.max(1, profitBottom - profitTop));
         g.fillStyle = 'rgba(255, 84, 80, 0.22)';
         g.fillRect(left, riskTop, right - left, Math.max(1, riskBottom - riskTop));
-        const candleTop = isLong ? profitTop : riskTop;
-        const candleBottom = isLong ? profitBottom : riskBottom;
+        const candleTop = profitTop;
+        const candleBottom = profitBottom;
         (m.c || []).forEach((bar) => {
           const cx = X(Ix(bar.t));
           if (cx < left || cx > right) return;
