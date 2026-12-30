@@ -594,11 +594,17 @@
     if (!setOpen) return;
     const box = el('div', { className: 'set' });
     const field = (label, value) => { const i = el('input', { value, placeholder: label }); box.append(label + ' ', i); return i; };
-    const p1 = field('Price 1', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0])), p2 = field('Price 2', d.b.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const isPosition = d.k === 'long_pos' || d.k === 'short_pos';
+    const entry = isPosition ? field('Entry', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0])) : field('Price 1', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const stop = isPosition ? field('Stop Loss', Number(d.sl?.p ?? d.a.p).toFixed(SYMS[sel.p.cfg.sym][0])) : field('Price 2', d.b.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const target = isPosition ? field('Take Profit', Number(d.tp?.p ?? d.a.p).toFixed(SYMS[sel.p.cfg.sym][0])) : null;
     const label = field('Label', d.text || '');
     box.append(b('Apply', 'Apply', () => change(() => {
-      if (isFinite(+p1.value)) d.a = { ...d.a, p: +p1.value };
-      if (isFinite(+p2.value)) d.b = { ...d.b, p: +p2.value };
+      if (isFinite(+entry.value)) d.a = { ...d.a, p: +entry.value };
+      if (isPosition) {
+        if (isFinite(+stop.value)) d.sl = { ...(d.sl || d.a), p: +stop.value };
+        if (isFinite(+target.value)) d.tp = { ...(d.tp || d.a), p: +target.value };
+      } else if (isFinite(+stop.value)) d.b = { ...d.b, p: +stop.value };
       if (label.value || d.text !== undefined) d.text = label.value;
     })));
     bar.append(box);
