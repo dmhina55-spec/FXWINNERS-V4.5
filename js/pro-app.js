@@ -642,8 +642,13 @@
       // Long/Short Position uses three separate price anchors: Entry, SL, TP.
       if ((tool === 'long_pos' || tool === 'short_pos') && drawing && p.temp && p.temp.k === tool) {
         const anchor = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
-        if (p.posStage === 2) { p.temp.sl = anchor; p.posStage = 3; }
-        else if (p.posStage === 4) { p.temp.tp = anchor; p.posStage = 5; }
+        if (p.posStage === 2) {
+          p.temp.sl = anchor; p.posStage = 3;
+          say('Stop Loss anchor set — position the Take Profit anchor');
+        } else if (p.posStage === 4) {
+          p.temp.tp = anchor; p.posStage = 5;
+          say('Take Profit anchor set — release to finish the position tool');
+        }
         p.cv.setPointerCapture(e.pointerId);
         renderOverlay(p);
         return;
@@ -694,8 +699,10 @@
       const m = getMapper(p); if (!m) return;
       const pt = { t: m.T(q.x), p: freehand ? m.V(q.y) : m.snapPrice(m.V(q.y), q.x) };
       if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
-        if (p.posStage === 1) p.temp.a = pt;
-        else if (p.posStage === 3) p.temp.sl = pt;
+        if (p.posStage === 1) {
+          p.temp.a = pt; p.temp.sl = pt; p.temp.tp = pt;
+          p.temp.b.t = m.T(Math.min(m.pw, q.x + 120));
+        } else if (p.posStage === 3) p.temp.sl = pt;
         else if (p.posStage === 5) p.temp.tp = pt;
       } else {
         if (freehand) p.temp.pts.push(pt);
@@ -717,8 +724,16 @@
     const finish = () => {
       if (!drawing || !p.temp) return;
       if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
-        if (p.posStage === 1) { p.posStage = 2; renderOverlay(p); return; }
-        if (p.posStage === 3) { p.posStage = 4; renderOverlay(p); return; }
+        if (p.posStage === 1) {
+          p.posStage = 2;
+          say('Entry anchor set — click to position Stop Loss');
+          renderOverlay(p); return;
+        }
+        if (p.posStage === 3) {
+          p.posStage = 4;
+          say('Stop Loss set — click to position Take Profit');
+          renderOverlay(p); return;
+        }
         if (p.posStage === 5) p.posStage = 6;
         if (p.posStage !== 6) return;
       }
@@ -729,6 +744,9 @@
       sel = { p, d: p.temp };
       p.temp = null;
       save();
+      if (p.temp === null && sel && sel.p === p && (sel.d.k === 'long_pos' || sel.d.k === 'short_pos')) {
+        say((sel.d.k === 'long_pos' ? 'Long' : 'Short') + ' position placed — drag the right-edge grip to resize');
+      }
       if (!S.stayDraw) tool = 'cursor';
       updateCanvasInteractivity();
       renderDock();
