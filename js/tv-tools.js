@@ -77,8 +77,8 @@
       id: 'measure',
       name: 'Prediction & Measurement',
       tools: [
-        { id: 'long_pos', name: 'Long Position (RRR)', clicks: 2, icon: '<rect x="4" y="4" width="16" height="9" fill="rgba(34,211,166,0.22)" stroke="#22d3a6"/><rect x="4" y="13" width="16" height="7" fill="rgba(255,84,80,0.22)" stroke="#ff5450"/>' },
-        { id: 'short_pos', name: 'Short Position (RRR)', clicks: 2, icon: '<rect x="4" y="4" width="16" height="7" fill="rgba(255,84,80,0.22)" stroke="#ff5450"/><rect x="4" y="11" width="16" height="9" fill="rgba(34,211,166,0.22)" stroke="#22d3a6"/>' },
+        { id: 'long_pos', name: 'Long Position (3 anchors)', clicks: 3, icon: '<rect x="4" y="4" width="16" height="9" fill="rgba(34,211,166,0.22)" stroke="#22d3a6"/><rect x="4" y="13" width="16" height="7" fill="rgba(255,84,80,0.22)" stroke="#ff5450"/>' },
+        { id: 'short_pos', name: 'Short Position (3 anchors)', clicks: 3, icon: '<rect x="4" y="4" width="16" height="7" fill="rgba(255,84,80,0.22)" stroke="#ff5450"/><rect x="4" y="11" width="16" height="9" fill="rgba(34,211,166,0.22)" stroke="#22d3a6"/>' },
         { id: 'forecast', name: 'Forecast', clicks: 2, icon: '<line x1="3" y1="17" x2="19" y2="7"/><polyline points="14,6 20,6 19,12"/>' },
         { id: 'bars_pat', name: 'Bars Pattern', clicks: 2, icon: '<line x1="6" y1="8" x2="6" y2="18"/><line x1="12" y1="5" x2="12" y2="15"/><line x1="18" y1="9" x2="18" y2="19"/>' },
         { id: 'ghost', name: 'Ghost Feed', clicks: 2, icon: '<polyline points="3,16 7,12 11,14 15,8 21,5" stroke-dasharray="2 2"/>' },
