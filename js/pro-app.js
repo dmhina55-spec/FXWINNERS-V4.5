@@ -778,6 +778,11 @@
         if (S.lockDraw) return say('Drawings are locked');
         const spec = window.FXWTools.ALL_TOOLS[tool];
         const a = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+        if (tool === 'long_pos' || tool === 'short_pos') {
+          const logical = m.logicalAtX(q.x);
+          const index = logical == null ? -1 : Math.max(0, Math.min(m.c.length - 1, Math.round(logical)));
+          if (index >= 0 && m.c[index]) a.t = m.c[index].t;
+        }
         let textVal;
         if (spec && ['text', 'anchored_text', 'note', 'price_note', 'callout'].includes(tool)) {
           textVal = prompt('Enter label text:', tool === 'note' ? 'DATE Setup' : 'Key Level');
