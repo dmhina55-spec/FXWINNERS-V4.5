@@ -690,7 +690,18 @@
         }
         if (tool === 'long_pos' || tool === 'short_pos') {
           const widthT = m.T(Math.min(m.pw, q.x + 120));
-          p.temp = { k: tool, a, sl: a, tp: a, b: { t: widthT, p: a.p }, text: textVal };
+          // Establish visible, equal-distance SL/TP on the first anchor.
+          // A screen-space offset keeps the initial 1:1 size stable across zoom.
+          const isLong = tool === 'long_pos';
+          const riskY = q.y + 40 <= m.ph ? q.y + 40 : Math.max(0, q.y - 40);
+          const defaultRisk = Math.abs(m.V(q.y) - m.V(riskY));
+          const risk = defaultRisk > 0 ? defaultRisk : Math.max(Math.abs(a.p) * 0.0001, 0.00001);
+          p.temp = {
+            k: tool, a,
+            sl: { t: a.t, p: isLong ? a.p - risk : a.p + risk },
+            tp: { t: a.t, p: isLong ? a.p + risk : a.p - risk },
+            b: { t: widthT, p: a.p }, text: textVal
+          };
           p.posStage = 1;
         } else {
           p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
@@ -710,7 +721,11 @@
       const pt = { t: m.T(q.x), p: freehand ? m.V(q.y) : m.snapPrice(m.V(q.y), q.x) };
       if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
         if (p.posStage === 1) {
-          p.temp.a = pt; p.temp.sl = pt; p.temp.tp = pt;
+          const isLong = p.temp.k === 'long_pos';
+          const initialRisk = Math.abs(p.temp.a.p - p.temp.sl.p);
+          p.temp.a = pt;
+          p.temp.sl = { t: pt.t, p: isLong ? pt.p - initialRisk : pt.p + initialRisk };
+          p.temp.tp = { t: pt.t, p: isLong ? pt.p + initialRisk : pt.p - initialRisk };
           p.temp.b.t = m.T(Math.min(m.pw, q.x + 120));
         } else if (p.posStage === 3) p.temp.sl = pt;
         else if (p.posStage === 5) p.temp.tp = pt;
