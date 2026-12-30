@@ -498,7 +498,16 @@
       g.setLineDash([]);
       if (sel && sel.p === p && list.includes(sel.d)) {
         g.fillStyle = '#fff';
-        [sel.d.a, sel.d.b].forEach((q) => g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10));
+        if (sel.d.k === 'long_pos' || sel.d.k === 'short_pos') {
+          [sel.d.a, sel.d.sl, sel.d.tp].filter(Boolean).forEach((q) => {
+            g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10);
+          });
+          const rx = Math.max(m.X(m.Ix(sel.d.b.t)), m.X(m.Ix(sel.d.a.t)) + 70);
+          const ry = m.Y(sel.d.a.p);
+          g.fillRect(rx - 5, ry - 7, 10, 14);
+        } else {
+          [sel.d.a, sel.d.b].forEach((q) => g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10));
+        }
       }
     }
 
@@ -630,6 +639,16 @@
         return;
       }
 
+      // Long/Short Position uses three separate price anchors: Entry, SL, TP.
+      if ((tool === 'long_pos' || tool === 'short_pos') && drawing && p.temp && p.temp.k === tool) {
+        const anchor = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+        if (p.posStage === 2) { p.temp.sl = anchor; p.posStage = 3; }
+        else if (p.posStage === 4) { p.temp.tp = anchor; p.posStage = 5; }
+        p.cv.setPointerCapture(e.pointerId);
+        renderOverlay(p);
+        return;
+      }
+
       // Eraser
       if (tool === 'erase') {
         if (S.lockDraw) return say('Drawings are locked');
@@ -654,7 +673,13 @@
           textVal = prompt('Enter label text:', tool === 'note' ? 'DATE Setup' : 'Key Level');
           if (textVal === null) return;
         }
-        p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+        if (tool === 'long_pos' || tool === 'short_pos') {
+          const widthT = m.T(Math.min(m.pw, q.x + 120));
+          p.temp = { k: tool, a, sl: a, tp: a, b: { t: widthT, p: a.p }, text: textVal };
+          p.posStage = 1;
+        } else {
+          p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+        }
         drawing = true;
         freehand = Boolean(spec?.freehand);
         p.cv.setPointerCapture(e.pointerId);
@@ -668,8 +693,14 @@
       if (!drawing || !p.temp) return;
       const m = getMapper(p); if (!m) return;
       const pt = { t: m.T(q.x), p: freehand ? m.V(q.y) : m.snapPrice(m.V(q.y), q.x) };
-      if (freehand) p.temp.pts.push(pt);
-      p.temp.b = pt;
+      if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
+        if (p.posStage === 1) p.temp.a = pt;
+        else if (p.posStage === 3) p.temp.sl = pt;
+        else if (p.posStage === 5) p.temp.tp = pt;
+      } else {
+        if (freehand) p.temp.pts.push(pt);
+        p.temp.b = pt;
+      }
       renderOverlay(p);
     });
 
@@ -685,7 +716,14 @@
 
     const finish = () => {
       if (!drawing || !p.temp) return;
+      if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
+        if (p.posStage === 1) { p.posStage = 2; renderOverlay(p); return; }
+        if (p.posStage === 3) { p.posStage = 4; renderOverlay(p); return; }
+        if (p.posStage === 5) p.posStage = 6;
+        if (p.posStage !== 6) return;
+      }
       drawing = false;
+      p.posStage = 0;
       pushUndo(dk(p));
       (S.draw[dk(p)] = S.draw[dk(p)] || []).push(p.temp);
       sel = { p, d: p.temp };
@@ -710,10 +748,24 @@
       const q = xy(e), c = m.c, n = c.length - 1, step = TF[p.cfg.tf][1];
       const at = (i) => (i < 0 ? c[0].t + i * step : i > n ? c[n].t + (i - n) * step : c[Math.round(i)].t);
       const di = m.Ix(m.T(q.x)) - m.Ix(m.T(drag.q.x)), dp = m.V(q.y) - m.V(drag.q.y);
-      const shift = (z) => ({ t: at(m.Ix(z.t) + di), p: z.p + dp });
+      const shift = (z) => z ? ({ t: at(m.Ix(z.t) + di), p: z.p + dp }) : z;
       const o = drag.orig;
-      if (drag.end) sel.d[drag.end] = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
-      else { sel.d.a = shift(o.a); sel.d.b = shift(o.b); if (o.pts) sel.d.pts = o.pts.map(shift); }
+      if (drag.end === 'width') {
+        sel.d.b = Object.assign({}, sel.d.b, { t: m.T(q.x) });
+      } else if (drag.end === 'sl' || drag.end === 'tp') {
+        sel.d[drag.end] = { t: sel.d[drag.end]?.t ?? m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+      } else if (drag.end === 'a') {
+        const next = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+        const dpEntry = next.p - o.a.p;
+        sel.d.a = next;
+        if (o.sl) sel.d.sl = { t: o.sl.t, p: o.sl.p + dpEntry };
+        if (o.tp) sel.d.tp = { t: o.tp.t, p: o.tp.p + dpEntry };
+      } else {
+        sel.d.a = shift(o.a); sel.d.b = shift(o.b);
+        if (o.sl) sel.d.sl = shift(o.sl);
+        if (o.tp) sel.d.tp = shift(o.tp);
+        if (o.pts) sel.d.pts = o.pts.map(shift);
+      }
       drag.moved = true;
       renderOverlay(p);
     };
@@ -729,8 +781,24 @@
       const q = xy(e), list = S.draw[dk(p)] || [];
       const near = (z) => Math.hypot(q.x - m.X(m.Ix(z.t)), q.y - m.Y(z.p)) < 16;
       const own = sel && sel.p === p && list.includes(sel.d) ? sel.d : null;
-      let end = own && !own.pts ? (near(own.b) ? 'b' : near(own.a) ? 'a' : null) : null;
+      let end = null;
+      if (own && (own.k === 'long_pos' || own.k === 'short_pos')) {
+        const rightX = Math.max(m.X(m.Ix(own.b.t)), m.X(m.Ix(own.a.t)) + 70);
+        if (Math.abs(q.x - rightX) < 14 && Math.abs(q.y - m.Y(own.a.p)) < 22) end = 'width';
+        else if (own.tp && near(own.tp)) end = 'tp';
+        else if (own.sl && near(own.sl)) end = 'sl';
+        else if (near(own.a)) end = 'a';
+      } else if (own && !own.pts) {
+        end = near(own.b) ? 'b' : near(own.a) ? 'a' : null;
+      }
       const d = end ? own : list[window.FXWTools.hitTest(list, m, q.x, q.y)];
+      if (d && (d.k === 'long_pos' || d.k === 'short_pos') && !end) {
+        const rightX = Math.max(m.X(m.Ix(d.b.t)), m.X(m.Ix(d.a.t)) + 70);
+        if (Math.abs(q.x - rightX) < 14 && Math.abs(q.y - m.Y(d.a.p)) < 22) end = 'width';
+        else if (d.tp && near(d.tp)) end = 'tp';
+        else if (d.sl && near(d.sl)) end = 'sl';
+        else if (near(d.a)) end = 'a';
+      }
       sel = d ? { p, d } : null;
       renderAllOverlays();
       if (!d) return;
