@@ -397,21 +397,34 @@
       case 'long_pos':
       case 'short_pos': {
         const isLong = d.k === 'long_pos';
-        const left = Math.min(x1, x2), right = Math.max(x1, x2, left + 70);
+        const left = x1, right = Math.max(x2, left + 70);
         const entry = d.a.p;
-        const dist = Math.max(Math.abs(d.b.p - entry), Math.abs(entry) * 0.002 || 0.001);
-        const tp = isLong ? entry + dist * 2 : entry - dist * 2;
-        const sl = isLong ? entry - dist : entry + dist;
+        const sl = Number.isFinite(d.sl?.p) ? d.sl.p : (isLong ? entry - Math.abs(d.b.p - entry) : entry + Math.abs(d.b.p - entry));
+        const tp = Number.isFinite(d.tp?.p) ? d.tp.p : (isLong ? entry + Math.abs(d.b.p - entry) * 2 : entry - Math.abs(d.b.p - entry) * 2);
+        const risk = Math.abs(entry - sl), reward = Math.abs(tp - entry);
         const yE = Y(entry), yTP = Y(tp), ySL = Y(sl);
+        const pip = dec >= 4 ? Math.pow(10, -(dec - 1)) : Math.pow(10, -dec);
+        const riskUnits = risk / pip, rewardUnits = reward / pip;
+        const last = m.c && m.c.length ? m.c[m.c.length - 1].c : entry;
+        const floating = (isLong ? last - entry : entry - last) / pip;
         g.fillStyle = 'rgba(34, 211, 166, 0.22)';
         g.fillRect(left, Math.min(yE, yTP), right - left, Math.abs(yTP - yE));
         g.fillStyle = 'rgba(255, 84, 80, 0.22)';
         g.fillRect(left, Math.min(yE, ySL), right - left, Math.abs(ySL - yE));
         g.strokeStyle = '#22d3a6'; g.strokeRect(left, Math.min(yE, yTP), right - left, Math.abs(yTP - yE));
         g.strokeStyle = '#ff5450'; g.strokeRect(left, Math.min(yE, ySL), right - left, Math.abs(ySL - yE));
+        g.strokeStyle = 'rgba(255,255,255,.75)'; g.setLineDash([4, 3]);
+        g.beginPath(); g.moveTo(left, yE); g.lineTo(right, yE); g.stroke(); g.setLineDash([]);
         g.fillStyle = '#fff';
-        const rrr = (Math.abs(tp - entry) / (Math.abs(entry - sl) || 1)).toFixed(2);
-        g.fillText(`${isLong ? 'LONG' : 'SHORT'} · R:R 1:${rrr}`, left + 6, yE - 4);
+        const rrr = risk > 0 ? (reward / risk).toFixed(2) : '—';
+        const fmt = (v) => Number.isFinite(v) ? v.toFixed(1) : '0.0';
+        g.fillText(`${isLong ? 'LONG' : 'SHORT'} · R:R 1:${rrr}`, left + 6, Math.min(yE, yTP, ySL) - 8);
+        g.fillText(`TP +${fmt(rewardUnits)} · SL -${fmt(riskUnits)} pips/pts`, left + 6, Math.max(yE, yTP, ySL) + 14);
+        g.fillStyle = floating >= 0 ? '#22d3a6' : '#ff7772';
+        g.fillText(`FLOAT ${floating >= 0 ? '+' : ''}${fmt(floating)} pips/pts`, left + 6, yE + (isLong ? 15 : -7));
+        // The right-edge grip changes time width only; price anchors remain independent.
+        g.fillStyle = '#07121a'; g.strokeStyle = '#4DD9FF'; g.lineWidth = 1.5;
+        g.fillRect(right - 4, yE - 7, 8, 14); g.strokeRect(right - 4, yE - 7, 8, 14);
         break;
       }
       case 'date_range':
@@ -528,6 +541,16 @@
       const d = list[j];
       const x1 = m.X(m.Ix(d.a.t)), y1 = m.Y(d.a.p);
       const x2 = m.X(m.Ix(d.b.t)), y2 = m.Y(d.b.p);
+      if (d.k === 'long_pos' || d.k === 'short_pos') {
+        const entryY = m.Y(d.a.p), rightX = Math.max(x2, x1 + 70);
+        const anchors = [d.a, d.sl, d.tp].filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.p));
+        if (Math.abs(x - rightX) < 13 && Math.abs(y - entryY) < 20) return j;
+        if (anchors.some((p) => Math.hypot(x - m.X(m.Ix(p.t)), y - m.Y(p.p)) < 14)) return j;
+        const slY = m.Y(d.sl?.p ?? d.a.p), tpY = m.Y(d.tp?.p ?? d.a.p);
+        if (x >= Math.min(x1, rightX) - 10 && x <= Math.max(x1, rightX) + 10 &&
+            y >= Math.min(entryY, slY, tpY) - 12 && y <= Math.max(entryY, slY, tpY) + 12) return j;
+        continue;
+      }
       if (d.k === 'hline' || d.k === 'crossline') {
         if (Math.abs(y - y1) < 12) return j;
       }
