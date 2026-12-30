@@ -498,7 +498,16 @@
       g.setLineDash([]);
       if (sel && sel.p === p && list.includes(sel.d)) {
         g.fillStyle = '#fff';
-        [sel.d.a, sel.d.b].forEach((q) => g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10));
+        if (sel.d.k === 'long_pos' || sel.d.k === 'short_pos') {
+          [sel.d.a, sel.d.sl, sel.d.tp].filter(Boolean).forEach((q) => {
+            g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10);
+          });
+          const rx = Math.max(m.X(m.Ix(sel.d.b.t)), m.X(m.Ix(sel.d.a.t)) + 70);
+          const ry = m.Y(sel.d.a.p);
+          g.fillRect(rx - 5, ry - 7, 10, 14);
+        } else {
+          [sel.d.a, sel.d.b].forEach((q) => g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10));
+        }
       }
     }
 
@@ -585,11 +594,17 @@
     if (!setOpen) return;
     const box = el('div', { className: 'set' });
     const field = (label, value) => { const i = el('input', { value, placeholder: label }); box.append(label + ' ', i); return i; };
-    const p1 = field('Price 1', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0])), p2 = field('Price 2', d.b.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const isPosition = d.k === 'long_pos' || d.k === 'short_pos';
+    const entry = isPosition ? field('Entry', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0])) : field('Price 1', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const stop = isPosition ? field('Stop Loss', Number(d.sl?.p ?? d.a.p).toFixed(SYMS[sel.p.cfg.sym][0])) : field('Price 2', d.b.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const target = isPosition ? field('Take Profit', Number(d.tp?.p ?? d.a.p).toFixed(SYMS[sel.p.cfg.sym][0])) : null;
     const label = field('Label', d.text || '');
     box.append(b('Apply', 'Apply', () => change(() => {
-      if (isFinite(+p1.value)) d.a = { ...d.a, p: +p1.value };
-      if (isFinite(+p2.value)) d.b = { ...d.b, p: +p2.value };
+      if (isFinite(+entry.value)) d.a = { ...d.a, p: +entry.value };
+      if (isPosition) {
+        if (isFinite(+stop.value)) d.sl = { ...(d.sl || d.a), p: +stop.value };
+        if (isFinite(+target.value)) d.tp = { ...(d.tp || d.a), p: +target.value };
+      } else if (isFinite(+stop.value)) d.b = { ...d.b, p: +stop.value };
       if (label.value || d.text !== undefined) d.text = label.value;
     })));
     bar.append(box);
@@ -630,6 +645,21 @@
         return;
       }
 
+      // Long/Short Position uses three separate price anchors: Entry, SL, TP.
+      if ((tool === 'long_pos' || tool === 'short_pos') && drawing && p.temp && p.temp.k === tool) {
+        const anchor = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+        if (p.posStage === 2) {
+          p.temp.sl = anchor; p.posStage = 3;
+          say('Stop Loss anchor set — position the Take Profit anchor');
+        } else if (p.posStage === 4) {
+          p.temp.tp = anchor; p.posStage = 5;
+          say('Take Profit anchor set — release to finish the position tool');
+        }
+        p.cv.setPointerCapture(e.pointerId);
+        renderOverlay(p);
+        return;
+      }
+
       // Eraser
       if (tool === 'erase') {
         if (S.lockDraw) return say('Drawings are locked');
@@ -654,7 +684,13 @@
           textVal = prompt('Enter label text:', tool === 'note' ? 'DATE Setup' : 'Key Level');
           if (textVal === null) return;
         }
-        p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+        if (tool === 'long_pos' || tool === 'short_pos') {
+          const widthT = m.T(Math.min(m.pw, q.x + 120));
+          p.temp = { k: tool, a, sl: a, tp: a, b: { t: widthT, p: a.p }, text: textVal };
+          p.posStage = 1;
+        } else {
+          p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+        }
         drawing = true;
         freehand = Boolean(spec?.freehand);
         p.cv.setPointerCapture(e.pointerId);
@@ -668,8 +704,16 @@
       if (!drawing || !p.temp) return;
       const m = getMapper(p); if (!m) return;
       const pt = { t: m.T(q.x), p: freehand ? m.V(q.y) : m.snapPrice(m.V(q.y), q.x) };
-      if (freehand) p.temp.pts.push(pt);
-      p.temp.b = pt;
+      if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
+        if (p.posStage === 1) {
+          p.temp.a = pt; p.temp.sl = pt; p.temp.tp = pt;
+          p.temp.b.t = m.T(Math.min(m.pw, q.x + 120));
+        } else if (p.posStage === 3) p.temp.sl = pt;
+        else if (p.posStage === 5) p.temp.tp = pt;
+      } else {
+        if (freehand) p.temp.pts.push(pt);
+        p.temp.b = pt;
+      }
       renderOverlay(p);
     });
 
@@ -685,12 +729,30 @@
 
     const finish = () => {
       if (!drawing || !p.temp) return;
+      if (p.temp.k === 'long_pos' || p.temp.k === 'short_pos') {
+        if (p.posStage === 1) {
+          p.posStage = 2;
+          say('Entry anchor set — click to position Stop Loss');
+          renderOverlay(p); return;
+        }
+        if (p.posStage === 3) {
+          p.posStage = 4;
+          say('Stop Loss set — click to position Take Profit');
+          renderOverlay(p); return;
+        }
+        if (p.posStage === 5) p.posStage = 6;
+        if (p.posStage !== 6) return;
+      }
       drawing = false;
+      p.posStage = 0;
       pushUndo(dk(p));
       (S.draw[dk(p)] = S.draw[dk(p)] || []).push(p.temp);
       sel = { p, d: p.temp };
       p.temp = null;
       save();
+      if (p.temp === null && sel && sel.p === p && (sel.d.k === 'long_pos' || sel.d.k === 'short_pos')) {
+        say((sel.d.k === 'long_pos' ? 'Long' : 'Short') + ' position placed — drag the right-edge grip to resize');
+      }
       if (!S.stayDraw) tool = 'cursor';
       updateCanvasInteractivity();
       renderDock();
@@ -710,10 +772,21 @@
       const q = xy(e), c = m.c, n = c.length - 1, step = TF[p.cfg.tf][1];
       const at = (i) => (i < 0 ? c[0].t + i * step : i > n ? c[n].t + (i - n) * step : c[Math.round(i)].t);
       const di = m.Ix(m.T(q.x)) - m.Ix(m.T(drag.q.x)), dp = m.V(q.y) - m.V(drag.q.y);
-      const shift = (z) => ({ t: at(m.Ix(z.t) + di), p: z.p + dp });
+      const shift = (z) => z ? ({ t: at(m.Ix(z.t) + di), p: z.p + dp }) : z;
       const o = drag.orig;
-      if (drag.end) sel.d[drag.end] = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
-      else { sel.d.a = shift(o.a); sel.d.b = shift(o.b); if (o.pts) sel.d.pts = o.pts.map(shift); }
+      if (drag.end === 'width') {
+        sel.d.b = Object.assign({}, sel.d.b, { t: m.T(q.x) });
+      } else if (drag.end === 'sl' || drag.end === 'tp') {
+        sel.d[drag.end] = { t: sel.d[drag.end]?.t ?? m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+      } else if (drag.end === 'a') {
+        // Each of the three price anchors is edited independently.
+        sel.d.a = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+      } else {
+        sel.d.a = shift(o.a); sel.d.b = shift(o.b);
+        if (o.sl) sel.d.sl = shift(o.sl);
+        if (o.tp) sel.d.tp = shift(o.tp);
+        if (o.pts) sel.d.pts = o.pts.map(shift);
+      }
       drag.moved = true;
       renderOverlay(p);
     };
@@ -729,8 +802,24 @@
       const q = xy(e), list = S.draw[dk(p)] || [];
       const near = (z) => Math.hypot(q.x - m.X(m.Ix(z.t)), q.y - m.Y(z.p)) < 16;
       const own = sel && sel.p === p && list.includes(sel.d) ? sel.d : null;
-      let end = own && !own.pts ? (near(own.b) ? 'b' : near(own.a) ? 'a' : null) : null;
+      let end = null;
+      if (own && (own.k === 'long_pos' || own.k === 'short_pos')) {
+        const rightX = Math.max(m.X(m.Ix(own.b.t)), m.X(m.Ix(own.a.t)) + 70);
+        if (Math.abs(q.x - rightX) < 14 && Math.abs(q.y - m.Y(own.a.p)) < 22) end = 'width';
+        else if (own.tp && near(own.tp)) end = 'tp';
+        else if (own.sl && near(own.sl)) end = 'sl';
+        else if (near(own.a)) end = 'a';
+      } else if (own && !own.pts) {
+        end = near(own.b) ? 'b' : near(own.a) ? 'a' : null;
+      }
       const d = end ? own : list[window.FXWTools.hitTest(list, m, q.x, q.y)];
+      if (d && (d.k === 'long_pos' || d.k === 'short_pos') && !end) {
+        const rightX = Math.max(m.X(m.Ix(d.b.t)), m.X(m.Ix(d.a.t)) + 70);
+        if (Math.abs(q.x - rightX) < 14 && Math.abs(q.y - m.Y(d.a.p)) < 22) end = 'width';
+        else if (d.tp && near(d.tp)) end = 'tp';
+        else if (d.sl && near(d.sl)) end = 'sl';
+        else if (near(d.a)) end = 'a';
+      }
       sel = d ? { p, d } : null;
       renderAllOverlays();
       if (!d) return;
@@ -857,41 +946,79 @@
     bar.append(manage);
   }
 
+  let dockFlyout = null;
   function renderDock() {
     const dock = $('dock');
     if (!dock) return;
     dock.innerHTML = '';
-    ['cursor', 'trend', 'channel', 'fib', 'long_pos', 'short_pos', 'rect', 'brush', 'text', 'price_range', 'erase'].forEach((id) => {
-      const spec = window.FXWTools.ALL_TOOLS[id]; if (!spec) return;
-      const b = document.createElement('button');
-      b.className = 'dock-btn' + (tool === id ? ' on' : '');
-      b.title = spec.name;
-      b.setAttribute('aria-label', spec.name);
-      b.innerHTML = window.FXWTools.svgIcon(id);
-      b.onclick = () => selectTool(id);
-      dock.append(b);
-    });
 
-    const sep = document.createElement('div'); sep.className = 'dock-sep'; dock.append(sep);
-
-    const addCtrl = (cls, title, svg, fn) => {
+    const groups = [
+      { id: 'cursors', label: 'Cursor & selection', icon: 'cursor' },
+      { id: 'lines', label: 'Trend lines', icon: 'trend' },
+      { id: 'fib', label: 'Fibonacci & Gann', icon: 'fib' },
+      { id: 'patterns', label: 'Patterns & waves', icon: 'elliott_imp' },
+      { id: 'measure', label: 'Prediction & measurement', icon: 'long_pos' },
+      { id: 'shapes', label: 'Shapes & brushes', icon: 'rect' },
+      { id: 'annotations', label: 'Text & annotations', icon: 'text' }
+    ];
+    const cats = window.FXWTools.TOOL_CATEGORIES;
+    const makeButton = (cls, title, icon, fn) => {
       const b = document.createElement('button');
       b.className = 'dock-btn ' + cls;
       b.title = title;
       b.setAttribute('aria-label', title);
-      b.innerHTML = svg;
+      b.innerHTML = icon;
       b.onclick = fn;
-      dock.append(b);
+      return b;
     };
+    const closeFlyout = () => {
+      const old = dock.querySelector('.dock-flyout');
+      if (old) old.remove();
+      dockFlyout = null;
+    };
+    groups.forEach((group) => {
+      const cat = cats.find((x) => x.id === group.id);
+      if (!cat) return;
+      const activeInGroup = cat.tools.some((x) => x.id === tool);
+      const b = makeButton((activeInGroup ? 'on ' : '') + 'dock-group-btn',
+        group.label, window.FXWTools.svgIcon(group.icon), () => {
+          if (dockFlyout === group.id) { closeFlyout(); return; }
+          closeFlyout();
+          dockFlyout = group.id;
+          const fly = document.createElement('div');
+          fly.className = 'dock-flyout';
+          fly.setAttribute('role', 'menu');
+          const head = document.createElement('div');
+          head.className = 'dock-flyout-head';
+          head.textContent = group.label;
+          fly.append(head);
+          cat.tools.forEach((spec) => {
+            const item = makeButton('dock-flyout-item' + (tool === spec.id ? ' on' : ''),
+              spec.name, window.FXWTools.svgIcon(spec.id), () => {
+                selectTool(spec.id); closeFlyout();
+              });
+            const name = document.createElement('span');
+            name.textContent = spec.name;
+            item.append(name);
+            fly.append(item);
+          });
+          dock.append(fly);
+        });
+      dock.append(b);
+    });
 
-    addCtrl('star-dock', 'All Drawing Tools & Favourites', '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4L20.5 9l-4.3 4 1.1 5.8L12 16l-5.3 2.8L7.8 13 3.5 9l5.9-.6z"/></svg>', () => openPanel('toolp'));
-    addCtrl(S.magnet ? 'on' : '', 'Magnet Snap (OHLC)', '<svg viewBox="0 0 24 24"><path d="M6 3v7a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg>', () => { S.magnet = !S.magnet; save(); renderDock(); say(S.magnet ? 'Magnet ON' : 'Magnet OFF'); });
-    addCtrl(S.stayDraw ? 'on' : '', 'Stay in Drawing Mode', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>', () => { S.stayDraw = !S.stayDraw; save(); renderDock(); });
-    addCtrl(S.lockDraw ? 'on' : '', 'Lock All Drawings', '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>', () => { S.lockDraw = !S.lockDraw; save(); renderDock(); });
-    addCtrl(S.hideDraw ? 'on' : '', 'Hide / Show Drawings', '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', () => { S.hideDraw = !S.hideDraw; save(); renderDock(); renderAllOverlays(); });
-    addCtrl('', 'Delete selected drawing', '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></svg>', deleteSelected);
-    addCtrl('', 'Undo Drawing (Ctrl+Z)', '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>', doUndo);
-    addCtrl('', 'Redo Drawing (Ctrl+Y)', '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>', doRedo);
+    const sep = document.createElement('div'); sep.className = 'dock-sep'; dock.append(sep);
+    const controls = [
+      ['star-dock', 'All Drawing Tools & Favourites', '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4L20.5 9l-4.3 4 1.1 5.8L12 16l-5.3 2.8L7.8 13 3.5 9l5.9-.6z"/></svg>', () => openPanel('toolp')],
+      [S.magnet ? 'on' : '', 'Magnet Snap (OHLC)', '<svg viewBox="0 0 24 24"><path d="M6 3v7a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg>', () => { S.magnet = !S.magnet; save(); renderDock(); say(S.magnet ? 'Magnet ON' : 'Magnet OFF'); }],
+      [S.stayDraw ? 'on' : '', 'Stay in Drawing Mode', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>', () => { S.stayDraw = !S.stayDraw; save(); renderDock(); }],
+      [S.lockDraw ? 'on' : '', 'Lock All Drawings', '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>', () => { S.lockDraw = !S.lockDraw; save(); renderDock(); }],
+      [S.hideDraw ? 'on' : '', 'Hide / Show Drawings', '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', () => { S.hideDraw = !S.hideDraw; save(); renderDock(); renderAllOverlays(); }],
+      ['', 'Delete selected drawing', '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></svg>', deleteSelected],
+      ['', 'Undo Drawing (Ctrl+Z)', '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>', doUndo],
+      ['', 'Redo Drawing (Ctrl+Y)', '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>', doRedo]
+    ];
+    controls.forEach(([cls,title,icon,fn]) => dock.append(makeButton(cls,title,icon,fn)));
   }
 
   function doUndo() {
