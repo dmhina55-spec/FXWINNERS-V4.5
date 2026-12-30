@@ -61,7 +61,7 @@
     let cur = 62;
 
     // 1. Lead-in downtrend establishing the prior LH (15 bars before LH0)
-    cur = buildLeg(k, cur, 53, 8, 2.2, rng);
+    cur = buildLeg(k, cur, 53, 9, 2.2, rng);
     cur = buildLeg(k, cur, 56, 7, 2.0, rng, { t: 'lh0' });
     const lh0Price = k[k.length - 1].h = 58.2;
 
@@ -200,8 +200,8 @@
     const lv = (r) => a2 + (a1 - a2) * r;
     const up = !isBear;
 
-    // Every single structural break line spans from the exact pivot candle to the break candle
-    // (30 candle bars apart each side!)
+    // Every structural break line spans from its exact pivot candle to the break candle.
+    // The separate spacing bracket marks 30 candles before and after the break candle.
     const breaks = [
       {
         label: 'CHOCH',
@@ -324,9 +324,10 @@
     // Camera viewport: either full chart OR smooth follow-action window showing >=30 bars each side
     let vStart = 0, vEnd = k.length - 1;
     if (followCam) {
-      const halfSpan = SIDE_BARS;
-      vEnd = Math.min(k.length - 1, n + halfSpan);
-      vStart = Math.max(0, n - halfSpan);
+      const focusBreak = [...breaks].reverse().find((b) => b.to <= n);
+      const focusIndex = focusBreak && n <= focusBreak.to + SIDE_BARS ? focusBreak.to : n;
+      vEnd = Math.min(k.length - 1, focusIndex + SIDE_BARS);
+      vStart = Math.max(0, focusIndex - SIDE_BARS);
     }
     const count = Math.max(1, vEnd - vStart + 1);
     const padL = 12, padR = 62, padT = 32, padB = 28;
