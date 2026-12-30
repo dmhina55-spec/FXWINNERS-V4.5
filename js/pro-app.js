@@ -237,7 +237,7 @@
       if (range && range.from < 20 && !p.busy && !p.done && !rp) {
         loadOlder(p);
       }
-      renderOverlay(p);
+      scheduleOverlayRender(p);
       if (S.sync && !syncing && panes[S.active] === p) {
         const r = p.chart.timeScale().getVisibleRange();
         syncing = true;
@@ -252,10 +252,20 @@
         if (k) q.chart.setCrosshairPosition(k.c, k.t, q.series); else q.chart.clearCrosshairPosition();
       });
       if (param && param.point) hoverX = param.point.x;
+      scheduleOverlayRender(p);
       if (picking) renderOverlay(p);
       const bar = param && param.seriesData ? param.seriesData.get(p.series) : null;
       if (bar) updateOHLC(p, bar);
     });
+
+    // Vertical price-axis drags, wheel zoom, and touch/pinch gestures do not
+    // necessarily emit a time-range event. Listen on the chart's own element
+    // and coalesce all such updates into one overlay paint per animation frame.
+    const chartEl = p.chart.chartElement ? p.chart.chartElement() : p.host;
+    ['pointermove', 'pointerup', 'wheel', 'touchmove', 'touchend'].forEach((type) => {
+      chartEl.addEventListener(type, () => scheduleOverlayRender(p), { passive: true });
+    });
+    p.chart.timeScale().subscribeSizeChange(() => scheduleOverlayRender(p));
   }
 
   function setPaneBanner(p, text, cls) {
@@ -418,30 +428,50 @@
   }, 3000);
 
   /* ---------- Unified Drawing Overlay Mapper (Synced to Lightweight Charts) ---------- */
+  function scheduleOverlayRender(p) {
+    if (!p || !p.cv || p._overlayFrame) return;
+    p._overlayFrame = requestAnimationFrame(() => {
+      p._overlayFrame = 0;
+      renderOverlay(p);
+    });
+  }
+
   function getMapper(p) {
     if (!p.chart || !p.series || p.tvMode) return null;
     const c = visibleBars(p);
     if (!c.length) return null;
     const ts = p.chart.timeScale();
     const step = TF[p.cfg.tf][1];
-    const pw = Math.max(10, p.cv.clientWidth - 62);
-    const ph = Math.max(10, p.cv.clientHeight - 26);
+    // Lightweight Charts exposes the exact drawable pane size, excluding
+    // the price and time axes. The overlay covers the same host, so its
+    // coordinate origin and clipping bounds now match the chart pane.
+    const pane = p.chart.paneSize ? p.chart.paneSize() : null;
+    const pw = Math.max(10, pane?.width || ts.width() || p.cv.clientWidth - p.chart.priceScale('right').width());
+    const ph = Math.max(10, pane?.height || p.cv.clientHeight - ts.height());
 
     const Ix = (t) => {
       if (t <= c[0].t) return (t - c[0].t) / step;
-      if (t >= c[c.length - 1].t) return c.length - 1 + (t - c[c.length - 1].t) / step;
-      let lo = 0, hi = c.length - 1;
-      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c[m].t <= t) lo = m; else hi = m - 1; }
-      return lo;
+      const last = c.length - 1;
+      if (t >= c[last].t) return last + (t - c[last].t) / step;
+      let lo = 0, hi = last;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (c[mid].t <= t) lo = mid; else hi = mid - 1;
+      }
+      const span = c[lo + 1].t - c[lo].t;
+      return lo + (span > 0 ? (t - c[lo].t) / span : 0);
+    };
+    const timeAt = (logical) => {
+      const last = c.length - 1;
+      if (logical <= 0) return c[0].t + logical * step;
+      if (logical >= last) return c[last].t + (logical - last) * step;
+      const i = Math.floor(logical);
+      const fraction = logical - i;
+      return c[i].t + (c[i + 1].t - c[i].t) * fraction;
     };
     const X = (idx) => {
-      const i = Math.round(idx);
-      if (i >= 0 && i < c.length) {
-        const coord = ts.timeToCoordinate(c[i].t);
-        if (coord != null) return coord;
-      }
-      const log = ts.logicalToCoordinate(idx);
-      return log != null ? log : -999;
+      const coord = ts.logicalToCoordinate(idx);
+      return coord != null ? coord : -999;
     };
     const Y = (price) => {
       const y = p.series.priceToCoordinate(price);
@@ -452,12 +482,8 @@
       return val != null ? val : c[c.length - 1].c;
     };
     const T = (x) => {
-      const tm = ts.coordinateToTime(x);
-      if (tm != null) return Number(tm);
-      const log = ts.coordinateToLogical(x);
-      if (log == null) return c[c.length - 1].t;
-      const cl = Math.max(0, Math.min(c.length - 1, Math.round(log)));
-      return c[cl].t + (Math.round(log) - cl) * step;
+      const logical = ts.coordinateToLogical(x);
+      return logical == null ? c[c.length - 1].t : timeAt(logical);
     };
     const snapPrice = (rawP, x) => {
       if (!S.magnet) return rawP;
@@ -474,7 +500,7 @@
     if (!p.cv) return;
     const W = p.cv.clientWidth, H = p.cv.clientHeight;
     if (!W || !H) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
     const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
     if (p.cv.width !== bw || p.cv.height !== bh) {
       p.cv.width = bw; p.cv.height = bh;
@@ -836,7 +862,12 @@
   /* ---------- Multi-Pane Grid, Left Dock & Floating Top Favourites Bar ---------- */
   function build() {
     endReplay();
-    panes.forEach((p) => { p.run++; destroyPaneChart(p); });
+    panes.forEach((p) => {
+      p.run++;
+      if (p.overlayResizeObserver) p.overlayResizeObserver.disconnect();
+      if (p._overlayFrame) cancelAnimationFrame(p._overlayFrame);
+      destroyPaneChart(p);
+    });
     panes = [];
     $('grid').innerHTML = '';
     while (S.panes.length < S.layout) {
@@ -851,8 +882,12 @@
       el.append(host, cv, ohlc, banner);
       el.addEventListener('pointerdown', () => setActive(i));
       $('grid').append(el);
-      const p = { el, host, cv, ohlc, banner, cfg: S.panes[i], bars: [], run: 0, chart: null, series: null, priceLines: [] };
+      const p = { el, host, cv, ohlc, banner, cfg: S.panes[i], bars: [], run: 0, chart: null, series: null, priceLines: [], _overlayFrame: 0 };
       panes.push(p);
+      if (window.ResizeObserver) {
+        p.overlayResizeObserver = new ResizeObserver(() => scheduleOverlayRender(p));
+        p.overlayResizeObserver.observe(el);
+      }
       bindOverlay(p);
       bindEdit(p);
     }
@@ -862,6 +897,9 @@
     updateCanvasInteractivity();
     return Promise.all(panes.map((p) => loadPane(p)));
   }
+
+  window.addEventListener('resize', () => panes.forEach(scheduleOverlayRender), { passive: true });
+  window.addEventListener('orientationchange', () => panes.forEach(scheduleOverlayRender), { passive: true });
 
   function shape() {
     const n = S.layout, wide = innerWidth > innerHeight;
