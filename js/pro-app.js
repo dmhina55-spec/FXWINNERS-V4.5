@@ -690,16 +690,22 @@
         }
         if (tool === 'long_pos' || tool === 'short_pos') {
           const widthT = m.T(Math.min(m.pw, q.x + 120));
-          // Establish visible, equal-distance SL/TP on the first anchor.
-          // A screen-space offset keeps the initial 1:1 size stable across zoom.
+          // TradingView-style first placement: fixed, unequal screen-space
+          // zone heights. These are visual defaults, not an imposed R:R.
           const isLong = tool === 'long_pos';
-          const riskY = q.y + 40 <= m.ph ? q.y + 40 : Math.max(0, q.y - 40);
-          const defaultRisk = Math.abs(m.V(q.y) - m.V(riskY));
-          const risk = defaultRisk > 0 ? defaultRisk : Math.max(Math.abs(a.p) * 0.0001, 0.00001);
+          const screenPrice = (offset) => {
+            const y = Math.max(0, Math.min(m.ph, q.y + offset));
+            return m.V(y);
+          };
+          const below = Math.abs(a.p - screenPrice(54));
+          const above = Math.abs(screenPrice(-78) - a.p);
+          const fallback = Math.max(Math.abs(a.p) * 0.0001, 0.00001);
+          const risk = below > 0 ? below : fallback;
+          const reward = above > 0 ? above : fallback * 1.45;
           p.temp = {
             k: tool, a,
             sl: { t: a.t, p: isLong ? a.p - risk : a.p + risk },
-            tp: { t: a.t, p: isLong ? a.p + risk : a.p - risk },
+            tp: { t: a.t, p: isLong ? a.p + reward : a.p - reward },
             b: { t: widthT, p: a.p }, text: textVal
           };
           p.posStage = 1;
@@ -723,9 +729,10 @@
         if (p.posStage === 1) {
           const isLong = p.temp.k === 'long_pos';
           const initialRisk = Math.abs(p.temp.a.p - p.temp.sl.p);
+          const initialReward = Math.abs(p.temp.tp.p - p.temp.a.p);
           p.temp.a = pt;
           p.temp.sl = { t: pt.t, p: isLong ? pt.p - initialRisk : pt.p + initialRisk };
-          p.temp.tp = { t: pt.t, p: isLong ? pt.p + initialRisk : pt.p - initialRisk };
+          p.temp.tp = { t: pt.t, p: isLong ? pt.p + initialReward : pt.p - initialReward };
           p.temp.b.t = m.T(Math.min(m.pw, q.x + 120));
         } else if (p.posStage === 3) p.temp.sl = pt;
         else if (p.posStage === 5) p.temp.tp = pt;
