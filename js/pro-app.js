@@ -103,9 +103,11 @@
   const dk = (p) => { const i = panes.indexOf(p); return i > 0 ? p.cfg.sym + '#' + i : p.cfg.sym; };
   const makeDrawingId = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : 'fxw-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
   function ensureDrawingIds() {
+    let changed = false;
     Object.values(S.draw || {}).forEach((list) => (Array.isArray(list) ? list : []).forEach((d) => {
-      if (d && !d.id) d.id = makeDrawingId();
+      if (d && !d.id) { d.id = makeDrawingId(); changed = true; }
     }));
+    return changed;
   }
   let panelMin = false, barMin = false;
   let sel = null, wsTimer = null, syncing = false;
@@ -117,6 +119,8 @@
     }
     if (S.wsId) { clearTimeout(wsTimer); wsTimer = setTimeout(flushWs, 800); }
   }
+
+  if (ensureDrawingIds()) store.set('fxw_auto', JSON.stringify(S));
 
   function flushWs() {
     clearTimeout(wsTimer);
