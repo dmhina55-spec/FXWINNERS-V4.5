@@ -1,0 +1,1429 @@
+/* ==========================================================================
+   FXWINNERS v3.1 Pro Chart Terminal — Unified Lightweight Charts Engine
+   - Same proven candle implementation & data providers as Live Chart:
+     Deriv public data + Binance BTCUSDT + offline CSV.
+   - Twelve Data completely REMOVED.
+   - Pine Script v6 completely REMOVED.
+   - Unified Drawing Tools (js/tv-tools.js) synced over Lightweight Charts
+     via transparent canvas + floating top Favourites bar (works in fullscreen).
+   - Slim bottom Bar Replay panel with 1x, 2x, 3x, 5x, 7x, and 10x speeds
+     & explicit HISTORICAL REPLAY badge.
+   - Saved Chart Layouts powered by IndexedDB (js/layouts-store.js) with
+     full CRUD (save, load, rename, update w/ confirm, duplicate, delete).
+   - Preserves 17-metric Paper Backtest Tracker (js/backtest-engine.js).
+   ========================================================================== */
+
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  };
+  const json = (k, d) => { try { return JSON.parse(store.get(k)) || d; } catch (e) { return d; } };
+
+  const SYMS = {
+    EURUSD: [5],
+    GBPUSD: [5],
+    USDJPY: [3],
+    USDCHF: [5],
+    AUDUSD: [5],
+    USDCAD: [5],
+    NZDUSD: [5],
+    GOLD: [3],
+    SILVER: [5],
+    'US OIL': [3],
+    'S&P 500': [1],
+    NASDAQ: [1],
+    US30: [1],
+    BITCOIN: [2],
+    CSV: [5],
+  };
+
+  const TF = {
+    M1: ['1m', 60, '1m', '1'],
+    M5: ['5m', 300, '5m', '5'],
+    M15: ['15m', 900, '15m', '15'],
+    M30: ['30m', 1800, '30m', '30'],
+    H1: ['1H', 3600, '1h', '60'],
+    H4: ['4H', 14400, '4h', '240'],
+    D: ['1D', 86400, '1d', 'D'],
+    W: ['1W', 604800, '1w', 'W'],
+  };
+
+  const REPLAY_SPEEDS = [
+    { label: '1x', ms: 1000 },
+    { label: '2x', ms: 500 },
+    { label: '3x', ms: 333 },
+    { label: '5x', ms: 200 },
+    { label: '7x', ms: 143 },
+    { label: '10x', ms: 100 },
+  ];
+
+  const DEF = {
+    layout: 1,
+    active: 0,
+    panes: [{ sym: 'BITCOIN', tf: 'M15', ind: {} }],
+    draw: {},
+    favTF: ['M1', 'M5', 'M15', 'H1', 'H4', 'D'],
+    favTool: ['cursor', 'trend', 'hline', 'rect', 'fib', 'long_pos', 'short_pos', 'price_range', 'brush', 'text', 'erase'],
+    magnet: false,
+    stayDraw: false,
+    hideDraw: false,
+    lockDraw: false,
+    candleSettings: {
+      upColor: '#22d3a6',
+      downColor: '#ff5450',
+      wickUpColor: '#22d3a6',
+      wickDownColor: '#ff5450',
+      gridVisible: true,
+    },
+  };
+
+  let S = Object.assign({}, DEF, json('fxw_auto', {}));
+  // Clean obsolete properties if carried over from v2.0
+  delete S.script;
+  delete S.pineBars;
+  S.candleSettings = Object.assign({}, DEF.candleSettings, S.candleSettings || {});
+  S.favTool = (S.favTool || DEF.favTool).filter((id) => window.FXWTools && window.FXWTools.ALL_TOOLS[id]);
+  if (!S.favTool.length) S.favTool = DEF.favTool.slice();
+
+  let acct = Object.assign({ start: 10000, bal: 10000, pos: [], hist: [] }, json('fxw_paper', {}));
+  let tool = 'cursor';
+  let panes = [];
+  let rp = null; // { pane, now, ms, speedLabel, timer, firstCut }
+  let picking = false;
+  let cutAgainMode = false;
+  let hoverX = null;
+  let csv = [];
+  let undoStack = [];
+  let redoStack = [];
+  let btTab = 'trade'; // 'trade' | 'perf' | 'journal'
+
+  const say = (t) => { const el = $('msg'); if (el) el.textContent = t; };
+  function save() {
+    if (!store.set('fxw_auto', JSON.stringify(S)) || !store.set('fxw_paper', JSON.stringify(acct))) {
+      say('Storage full/blocked');
+    }
+  }
+
+  /* ---------- IndexedDB Candle/Session Cache ---------- */
+  const dbp = new Promise((ok) => {
+    try {
+      const r = indexedDB.open('fxw', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('k');
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => ok(null);
+    } catch (e) { ok(null); }
+  });
+  async function idb(op, key, val) {
+    const db = await dbp;
+    if (!db) return null;
+    return new Promise((ok) => {
+      const tx = db.transaction('k', op === 'get' || op === 'keys' ? 'readonly' : 'readwrite');
+      const st = tx.objectStore('k');
+      const q = op === 'get' ? st.get(key) : op === 'keys' ? st.getAllKeys() : op === 'del' ? st.delete(key) : st.put(val, key);
+      tx.oncomplete = () => ok(op === 'put' || op === 'del' ? true : q.result);
+      tx.onerror = tx.onabort = () => ok(null);
+    });
+  }
+
+  /* ---------- Market Data Integration (Unified w/ Live Chart — NO Twelve Data!) ---------- */
+  const provider = (sym) => (sym === 'CSV' ? 'csv' : sym === 'BITCOIN' ? 'binance' : 'deriv');
+  const cacheKey = (c) => ['bars_v3', provider(c.sym), c.sym, c.tf].join('|');
+
+  async function fetchBars(sym, tf, before, count) {
+    if (sym === 'CSV') return before ? [] : csv;
+    if (sym === 'BITCOIN') {
+      const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=${TF[tf][2]}&limit=${Math.min(1000, count || 1000)}${before ? '&endTime=' + (before * 1000 - 1) : ''}`);
+      if (!r.ok) throw Error('Binance HTTP ' + r.status);
+      return (await r.json()).map((k) => ({
+        t: Math.floor(k[0] / 1000) + 10800, // UTC+3 consistent with Live Chart
+        o: +k[1], h: +k[2], l: +k[3], c: +k[4],
+      }));
+    }
+    return window.FXWDeriv.bars(sym, tf, before, count);
+  }
+
+  function mergeBars(a, b) {
+    const m = new Map();
+    a.concat(b).forEach((x) => m.set(x.t, x));
+    return [...m.values()].sort((x, y) => x.t - y.t);
+  }
+
+  /* ---------- Indicators (EMA / SMA / DATE Engulfing — Zero Pine v6) ---------- */
+  const emaA = (c, n) => { let v; return c.map((x) => (v = v === undefined ? x.c : v + ((x.c - v) * 2) / (n + 1))); };
+  const smaA = (c, n) => { let s = 0; return c.map((x, i) => { s += x.c; if (i >= n) s -= c[i - n].c; return i >= n - 1 ? s / n : null; }); };
+
+  function visibleBars(p) {
+    if (!rp || rp.pane !== p || cutAgainMode) return p.bars;
+    const step = TF[p.cfg.tf][1];
+    return p.bars.filter((x) => x.t + step <= rp.now);
+  }
+
+  /* ---------- Lightweight Charts Creation & Synchronization ---------- */
+  function destroyPaneChart(p) {
+    if (p.tvMode) {
+      p.host.innerHTML = '';
+      p.tvMode = false;
+    }
+    if (p.chart) {
+      try { p.chart.remove(); } catch (e) {}
+      p.chart = null;
+      p.series = null;
+      p.emaSeries = null;
+      p.smaSeries = null;
+      p.priceLines = [];
+    }
+  }
+
+  function ensureLWChart(p) {
+    if (p.chart) return;
+    if (!window.LightweightCharts) {
+      setPaneBanner(p, 'Lightweight Charts library failed to load. Check your connection.', 'warn');
+      return;
+    }
+    p.tvMode = false;
+    p.host.innerHTML = '';
+    const dec = SYMS[p.cfg.sym][0];
+    const cs = S.candleSettings;
+    p.chart = LightweightCharts.createChart(p.host, {
+      autoSize: true,
+      layout: {
+        background: { color: '#000000' },
+        textColor: '#CFEFFF',
+        fontFamily: '"JetBrains Mono", monospace',
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: cs.gridVisible ? 'rgba(0, 191, 255, 0.10)' : 'transparent' },
+        horzLines: { color: cs.gridVisible ? 'rgba(0, 191, 255, 0.10)' : 'transparent' },
+      },
+      rightPriceScale: {
+        borderColor: 'rgba(0, 191, 255, 0.35)',
+        scaleMargins: { top: 0.12, bottom: 0.14 },
+      },
+      crosshair: { mode: 0 },
+      timeScale: {
+        timeVisible: true,
+        secondsVisible: false,
+        borderColor: 'rgba(0, 191, 255, 0.35)',
+        rightOffset: 8,
+      },
+    });
+    p.series = p.chart.addCandlestickSeries({
+      upColor: cs.upColor || '#22d3a6',
+      downColor: cs.downColor || '#ff5450',
+      borderVisible: false,
+      wickUpColor: cs.wickUpColor || cs.upColor || '#22d3a6',
+      wickDownColor: cs.wickDownColor || cs.downColor || '#ff5450',
+      priceFormat: { type: 'price', precision: dec, minMove: 1 / 10 ** dec },
+    });
+    p.priceLines = [];
+
+    p.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (range && range.from < 20 && !p.busy && !p.done && !rp) {
+        loadOlder(p);
+      }
+      renderOverlay(p);
+    });
+    p.chart.subscribeCrosshairMove((param) => {
+      if (param && param.point) hoverX = param.point.x;
+      if (picking) renderOverlay(p);
+      const bar = param && param.seriesData ? param.seriesData.get(p.series) : null;
+      if (bar) updateOHLC(p, bar);
+    });
+  }
+
+  function setPaneBanner(p, text, cls) {
+    p.banner.style.display = text ? 'flex' : 'none';
+    p.banner.className = 'pane-banner' + (cls ? ' ' + cls : '');
+    p.banner.textContent = text || '';
+  }
+
+  function updateOHLC(p, bar) {
+    if (!p.ohlc) return;
+    const dec = SYMS[p.cfg.sym][0];
+    const o = bar.open ?? bar.o, h = bar.high ?? bar.h, l = bar.low ?? bar.l, c = bar.close ?? bar.c;
+    if (o == null) return;
+    const repTag = rp && rp.pane === p ? ` <span class="re-pill">HISTORICAL REPLAY</span>` : picking ? ` <span class="re-pill">PICK START BAR</span>` : '';
+    p.ohlc.innerHTML = `<strong>${p.cfg.sym} ${TF[p.cfg.tf][0]}</strong> O ${o.toFixed(dec)} H ${h.toFixed(dec)} L ${l.toFixed(dec)} C ${c.toFixed(dec)}${repTag}`;
+  }
+
+  function applySeriesData(p, pendingRange = null) {
+    if (!p.chart || !p.series) return;
+    const c = visibleBars(p);
+    if (!c.length) return;
+    const lwData = c.map((b) => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }));
+    p.series.setData(lwData);
+    updateOHLC(p, lwData[lwData.length - 1]);
+
+    // EMA indicator
+    const I = p.cfg.ind || {};
+    if (I.ema) {
+      if (!p.emaSeries) p.emaSeries = p.chart.addLineSeries({ color: '#00BFFF', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      const vals = emaA(c, I.ema);
+      p.emaSeries.setData(c.map((b, i) => ({ time: b.t, value: vals[i] })));
+    } else if (p.emaSeries) {
+      p.chart.removeSeries(p.emaSeries); p.emaSeries = null;
+    }
+
+    // SMA indicator
+    if (I.sma) {
+      if (!p.smaSeries) p.smaSeries = p.chart.addLineSeries({ color: '#f5b942', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false });
+      const vals = smaA(c, I.sma);
+      p.smaSeries.setData(c.map((b, i) => (vals[i] == null ? null : { time: b.t, value: vals[i] })).filter(Boolean));
+    } else if (p.smaSeries) {
+      p.chart.removeSeries(p.smaSeries); p.smaSeries = null;
+    }
+
+    // DATE Engulfing markers
+    if (I.engulf) {
+      const marks = [];
+      for (let i = 1; i < c.length; i++) {
+        const a = c[i - 1], b = c[i];
+        if (a.c < a.o && b.c > b.o && b.c > a.h && b.l < a.l) marks.push({ time: b.t, position: 'belowBar', color: '#22d3a6', shape: 'arrowUp', text: 'BUY' });
+        if (a.c > a.o && b.c < b.o && b.c < a.l && b.h > a.h) marks.push({ time: b.t, position: 'aboveBar', color: '#ff5450', shape: 'arrowDown', text: 'SELL' });
+      }
+      p.series.setMarkers(marks);
+    } else {
+      p.series.setMarkers([]);
+    }
+
+    // Paper Trade Price Lines (Entry / SL / TP)
+    p.priceLines.forEach((pl) => { try { p.series.removePriceLine(pl); } catch (e) {} });
+    p.priceLines = [];
+    if (rp && p === rp.pane) {
+      acct.pos.filter((t) => t.sym === p.cfg.sym).forEach((t) => {
+        const rrr = window.FXWBacktest.calcRRR(t.side, t.entry, t.sl, t.tp);
+        p.priceLines.push(p.series.createPriceLine({ price: t.entry, color: '#f5b942', lineWidth: 1, lineStyle: 2, title: `${t.side > 0 ? 'LONG' : 'SHORT'}${rrr ? ' 1:' + rrr.toFixed(2) : ''}` }));
+        if (t.sl) p.priceLines.push(p.series.createPriceLine({ price: t.sl, color: '#ff5450', lineWidth: 1, lineStyle: 1, title: 'SL' }));
+        if (t.tp) p.priceLines.push(p.series.createPriceLine({ price: t.tp, color: '#22d3a6', lineWidth: 1, lineStyle: 1, title: 'TP' }));
+      });
+    }
+
+    if (pendingRange && pendingRange.from != null && pendingRange.to != null) {
+      try { p.chart.timeScale().setVisibleLogicalRange(pendingRange); } catch (e) {}
+    }
+    renderOverlay(p);
+  }
+
+  async function loadPane(p, pendingRange = null) {
+    const id = ++p.run;
+    p.bars = []; p.done = false; p.busy = true; p.polled = Date.now();
+    setPaneBanner(p, 'Loading candles…', '');
+
+    const cfg = Object.assign({}, p.cfg);
+    if (cfg.session) {
+      const d = await idb('get', 'session|' + cfg.session);
+      if (id !== p.run) return;
+      p.bars = d ? d.bars : [];
+      p.done = true; p.busy = false;
+      if (!p.bars.length) { setPaneBanner(p, 'Saved session not found on this device.', 'warn'); return; }
+      ensureLWChart(p);
+      setPaneBanner(p, '', '');
+      applySeriesData(p, pendingRange);
+      return;
+    }
+
+    ensureLWChart(p);
+    const key = cacheKey(cfg);
+    const old = cfg.sym === 'CSV' ? null : await idb('get', key);
+    if (id !== p.run) return;
+    if (old && old.length) {
+      p.bars = old;
+      applySeriesData(p, pendingRange);
+    }
+
+    try {
+      const d = await fetchBars(cfg.sym, cfg.tf);
+      if (id !== p.run) return;
+      p.bars = old && d.length && old[old.length - 1].t >= d[0].t ? mergeBars(old, d) : d;
+      if (cfg.sym !== 'CSV' && p.bars.length) idb('put', key, p.bars);
+      setPaneBanner(p, '', '');
+      say(`${cfg.sym} ${TF[cfg.tf][0]} · ${provider(cfg.sym).toUpperCase()} live`);
+    } catch (e) {
+      if (id !== p.run) return;
+      setPaneBanner(p, e.message + (p.bars.length ? ' (showing cached candles)' : ''), 'warn');
+    }
+    p.busy = false;
+    applySeriesData(p, pendingRange);
+  }
+
+  async function loadOlder(p) {
+    if (p.busy || p.done || !p.bars.length || p.cfg.sym === 'CSV' || p.cfg.session || p.tvMode) return;
+    const id = p.run;
+    p.busy = true;
+    try {
+      const first = p.bars[0].t;
+      const d = (await fetchBars(p.cfg.sym, p.cfg.tf, first)).filter((x) => x.t < first);
+      if (id !== p.run) return;
+      if (!d.length) p.done = true;
+      else {
+        const range = p.chart ? p.chart.timeScale().getVisibleLogicalRange() : null;
+        p.bars = mergeBars(d, p.bars);
+        idb('put', cacheKey(p.cfg), p.bars);
+        applySeriesData(p, range ? { from: range.from + d.length, to: range.to + d.length } : null);
+      }
+    } catch (e) {
+      p.done = true;
+      setTimeout(() => (p.done = false), 60000);
+    }
+    p.busy = false;
+  }
+
+  // Live price polling (3s, same cadence as Live Chart)
+  setInterval(async () => {
+    if (rp || document.hidden) return;
+    for (const p of panes) {
+      if (p.busy || p.tvMode || !p.chart || !p.series || !p.bars.length || p.cfg.sym === 'CSV' || p.cfg.session) continue;
+      const id = p.run;
+      try {
+        const d = await fetchBars(p.cfg.sym, p.cfg.tf, null, 4);
+        if (id !== p.run || !d.length) continue;
+        d.forEach((bar) => {
+          const last = p.bars[p.bars.length - 1];
+          if (!last || bar.t > last.t) p.bars.push(bar);
+          else if (bar.t === last.t) p.bars[p.bars.length - 1] = bar;
+          p.series.update({ time: bar.t, open: bar.o, high: bar.h, low: bar.l, close: bar.c });
+        });
+        const curLast = p.bars[p.bars.length - 1];
+        updateOHLC(p, curLast);
+        renderOverlay(p);
+      } catch (e) {}
+    }
+  }, 3000);
+
+  /* ---------- Unified Drawing Overlay Mapper (Synced to Lightweight Charts) ---------- */
+  function getMapper(p) {
+    if (!p.chart || !p.series || p.tvMode) return null;
+    const c = visibleBars(p);
+    if (!c.length) return null;
+    const ts = p.chart.timeScale();
+    const step = TF[p.cfg.tf][1];
+    const pw = Math.max(10, p.cv.clientWidth - 62);
+    const ph = Math.max(10, p.cv.clientHeight - 26);
+
+    const Ix = (t) => {
+      if (t <= c[0].t) return (t - c[0].t) / step;
+      if (t >= c[c.length - 1].t) return c.length - 1 + (t - c[c.length - 1].t) / step;
+      let lo = 0, hi = c.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c[m].t <= t) lo = m; else hi = m - 1; }
+      return lo;
+    };
+    const X = (idx) => {
+      const i = Math.round(idx);
+      if (i >= 0 && i < c.length) {
+        const coord = ts.timeToCoordinate(c[i].t);
+        if (coord != null) return coord;
+      }
+      const log = ts.logicalToCoordinate(idx);
+      return log != null ? log : -999;
+    };
+    const Y = (price) => {
+      const y = p.series.priceToCoordinate(price);
+      return y != null ? y : -999;
+    };
+    const V = (y) => {
+      const val = p.series.coordinateToPrice(y);
+      return val != null ? val : c[c.length - 1].c;
+    };
+    const T = (x) => {
+      const tm = ts.coordinateToTime(x);
+      if (tm != null) return Number(tm);
+      const log = ts.coordinateToLogical(x);
+      if (log == null) return c[c.length - 1].t;
+      const cl = Math.max(0, Math.min(c.length - 1, Math.round(log)));
+      return c[cl].t + (Math.round(log) - cl) * step;
+    };
+    const snapPrice = (rawP, x) => {
+      if (!S.magnet) return rawP;
+      const log = ts.coordinateToLogical(x);
+      if (log == null) return rawP;
+      const k = c[Math.max(0, Math.min(c.length - 1, Math.round(log)))];
+      if (!k) return rawP;
+      return [k.o, k.h, k.l, k.c].reduce((best, v) => (Math.abs(v - rawP) < Math.abs(best - rawP) ? v : best), k.c);
+    };
+    return { X, Y, V, T, Ix, snapPrice, pw, ph, c };
+  }
+
+  function renderOverlay(p) {
+    if (!p.cv) return;
+    const W = p.cv.clientWidth, H = p.cv.clientHeight;
+    if (!W || !H) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+    if (p.cv.width !== bw || p.cv.height !== bh) {
+      p.cv.width = bw; p.cv.height = bh;
+    }
+    const g = p.cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    if (p.tvMode || !p.chart || !p.series) return;
+
+    const m = getMapper(p);
+    if (!m) return;
+    const dec = SYMS[p.cfg.sym][0];
+
+    g.save();
+    g.beginPath(); g.rect(0, 0, m.pw, m.ph); g.clip();
+
+    // Draw saved + active drawing objects (unless hidden)
+    if (!S.hideDraw) {
+      const list = (S.draw[p.cfg.sym] || []).concat(p.temp ? [p.temp] : []);
+      for (const d of list) window.FXWTools.drawShape(g, d, m, dec, m.pw, m.ph);
+    }
+
+    // Current Replay Cut marker when re-cutting
+    if (rp && rp.pane === p && cutAgainMode) {
+      const step = TF[p.cfg.tf][1];
+      const cx = m.X(m.Ix(rp.now - step));
+      g.strokeStyle = 'rgba(245, 185, 66, 0.85)';
+      g.setLineDash([4, 4]);
+      g.beginPath(); g.moveTo(cx, 0); g.lineTo(cx, m.ph); g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = '#f5b942';
+      g.font = '700 10px "JetBrains Mono", monospace';
+      g.fillText('1st CUT', cx + 4, 42);
+    }
+
+    // Replay starting-candle selection hover guide
+    if (picking && hoverX != null && hoverX >= 0 && hoverX <= m.pw) {
+      g.fillStyle = 'rgba(0, 191, 255, 0.12)';
+      g.fillRect(hoverX, 0, m.pw - hoverX, m.ph);
+      g.strokeStyle = '#00BFFF';
+      g.lineWidth = 1.8;
+      g.beginPath(); g.moveTo(hoverX, 0); g.lineTo(hoverX, m.ph); g.stroke();
+      g.fillStyle = '#00BFFF';
+      g.fillRect(hoverX - 50, 44, 100, 18);
+      g.fillStyle = '#000000';
+      g.font = '700 10px "JetBrains Mono", monospace';
+      g.textAlign = 'center';
+      g.fillText(cutAgainMode ? 'CUT HERE ✂' : 'START REPLAY', hoverX, 56);
+      g.textAlign = 'left';
+    }
+
+    g.restore();
+  }
+
+  const renderAllOverlays = () => panes.forEach(renderOverlay);
+
+  function updateCanvasInteractivity() {
+    const needDraw = picking || (tool !== 'cursor' && tool !== 'dot');
+    panes.forEach((p) => {
+      p.cv.classList.toggle('interactive', Boolean(needDraw && !p.tvMode));
+    });
+  }
+
+  function pushUndo(sym) {
+    undoStack.push({ sym, snap: JSON.stringify(S.draw[sym] || []) });
+    if (undoStack.length > 40) undoStack.shift();
+    redoStack = [];
+  }
+
+  function bindOverlay(p) {
+    let drawing = false;
+    let freehand = false;
+    const xy = (e) => { const r = p.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+
+    p.cv.addEventListener('pointerdown', (e) => {
+      setActive(panes.indexOf(p));
+      if (p.tvMode) return;
+      const m = getMapper(p); if (!m) return;
+      const q = xy(e);
+
+      // Replay starting-candle cut OR Cut Again!
+      if (picking) {
+        const tCut = m.T(q.x);
+        if (cutAgainMode && rp) applyNewCut(p, tCut);
+        else startReplay(p, tCut);
+        return;
+      }
+
+      // Eraser
+      if (tool === 'erase') {
+        if (S.lockDraw) return say('Drawings are locked');
+        const list = S.draw[p.cfg.sym] || [];
+        const hit = window.FXWTools.hitTest(list, m, q.x, q.y);
+        if (hit >= 0) {
+          pushUndo(p.cfg.sym);
+          list.splice(hit, 1);
+          save(); renderAllOverlays();
+          say('Drawing removed');
+        }
+        return;
+      }
+
+      // Active Drawing Tool
+      if (tool !== 'cursor' && tool !== 'dot') {
+        if (S.lockDraw) return say('Drawings are locked');
+        const spec = window.FXWTools.ALL_TOOLS[tool];
+        const a = { t: m.T(q.x), p: m.snapPrice(m.V(q.y), q.x) };
+        let textVal;
+        if (spec && ['text', 'anchored_text', 'note', 'price_note', 'callout'].includes(tool)) {
+          textVal = prompt('Enter label text:', tool === 'note' ? 'DATE Setup' : 'Key Level');
+          if (textVal === null) return;
+        }
+        p.temp = { k: tool, a, b: a, text: textVal, pts: spec?.freehand ? [a] : undefined };
+        drawing = true;
+        freehand = Boolean(spec?.freehand);
+        p.cv.setPointerCapture(e.pointerId);
+        renderOverlay(p);
+      }
+    });
+
+    p.cv.addEventListener('pointermove', (e) => {
+      const q = xy(e);
+      if (picking) { hoverX = q.x; renderOverlay(p); return; }
+      if (!drawing || !p.temp) return;
+      const m = getMapper(p); if (!m) return;
+      const pt = { t: m.T(q.x), p: freehand ? m.V(q.y) : m.snapPrice(m.V(q.y), q.x) };
+      if (freehand) p.temp.pts.push(pt);
+      p.temp.b = pt;
+      renderOverlay(p);
+    });
+
+    const finish = () => {
+      if (!drawing || !p.temp) return;
+      drawing = false;
+      pushUndo(p.cfg.sym);
+      (S.draw[p.cfg.sym] = S.draw[p.cfg.sym] || []).push(p.temp);
+      p.temp = null;
+      save();
+      if (!S.stayDraw) tool = 'cursor';
+      updateCanvasInteractivity();
+      renderDock();
+      renderFavBar();
+      renderAllOverlays();
+    };
+    p.cv.addEventListener('pointerup', finish);
+    p.cv.addEventListener('pointercancel', finish);
+  }
+
+  /* ---------- Multi-Pane Grid, Left Dock & Floating Top Favourites Bar ---------- */
+  function build() {
+    endReplay();
+    panes.forEach((p) => { p.run++; destroyPaneChart(p); });
+    panes = [];
+    $('grid').innerHTML = '';
+    while (S.panes.length < S.layout) {
+      S.panes.push({ sym: S.panes[0].sym, tf: Object.keys(TF)[S.panes.length % 8], ind: {} });
+    }
+    for (let i = 0; i < S.layout; i++) {
+      const el = document.createElement('div'); el.className = 'pane';
+      const host = document.createElement('div'); host.className = 'pane-chart-host';
+      const cv = document.createElement('canvas'); cv.className = 'pane-draw-cv';
+      const ohlc = document.createElement('div'); ohlc.className = 'pane-ohlc';
+      const banner = document.createElement('div'); banner.className = 'pane-banner'; banner.style.display = 'none';
+      el.append(host, cv, ohlc, banner);
+      el.addEventListener('pointerdown', () => setActive(i));
+      $('grid').append(el);
+      const p = { el, host, cv, ohlc, banner, cfg: S.panes[i], bars: [], run: 0, chart: null, series: null, priceLines: [] };
+      panes.push(p);
+      bindOverlay(p);
+    }
+    shape();
+    S.active = Math.min(S.active, S.layout - 1);
+    setActive(S.active);
+    updateCanvasInteractivity();
+    panes.forEach((p) => loadPane(p));
+  }
+
+  function shape() {
+    const n = S.layout, wide = innerWidth > innerHeight;
+    const cols = n === 1 ? 1 : wide ? Math.ceil(n / (n > 2 ? 2 : 1) / (n > 8 ? 1.5 : 1)) : n < 4 ? 1 : 2;
+    $('grid').style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    $('grid').style.gridTemplateRows = `repeat(${Math.ceil(n / cols)}, 1fr)`;
+    renderAllOverlays();
+  }
+
+  const active = () => panes[S.active];
+  function setActive(i) {
+    S.active = i;
+    panes.forEach((p, j) => p.el.classList.toggle('on', j === i));
+    if (active()) $('sym').value = active().cfg.sym;
+    tfbar();
+  }
+
+  function tfbar() {
+    const el = $('tfs');
+    el.innerHTML = '';
+    S.favTF.forEach((k) => {
+      const b = document.createElement('button');
+      b.textContent = TF[k][0];
+      b.className = active() && active().cfg.tf === k ? 'on' : '';
+      b.onclick = () => {
+        delete active().cfg.session;
+        active().cfg.tf = k;
+        save(); tfbar(); loadPane(active());
+      };
+      el.append(b);
+    });
+  }
+
+  function selectTool(id) {
+    tool = id;
+    updateCanvasInteractivity();
+    renderDock();
+    renderFavBar();
+    const spec = window.FXWTools.ALL_TOOLS[id];
+    if (spec) say(`Tool: ${spec.name}`);
+  }
+
+  function renderFavBar() {
+    const bar = $('fav-bar');
+    if (!bar) return;
+    bar.innerHTML = `<span class="fav-label" title="Favourite Drawing Tools">★</span>`;
+    if (!S.favTool.length) {
+      bar.innerHTML += `<span class="fav-empty">Star tools in Tools ★</span>`;
+    } else {
+      S.favTool.forEach((id) => {
+        const spec = window.FXWTools.ALL_TOOLS[id]; if (!spec) return;
+        const b = document.createElement('button');
+        b.className = 'fav-icon-btn' + (tool === id ? ' on' : '');
+        b.title = spec.name;
+        b.setAttribute('aria-label', spec.name);
+        b.innerHTML = window.FXWTools.svgIcon(id);
+        b.onclick = () => selectTool(id);
+        bar.append(b);
+      });
+    }
+    const manage = document.createElement('button');
+    manage.className = 'fav-icon-btn';
+    manage.title = 'All Drawing Tools & Favourites';
+    manage.setAttribute('aria-label', 'All Drawing Tools');
+    manage.innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4L20.5 9l-4.3 4 1.1 5.8L12 16l-5.3 2.8L7.8 13 3.5 9l5.9-.6z"/></svg>`;
+    manage.onclick = () => openPanel('toolp');
+    bar.append(manage);
+  }
+
+  function renderDock() {
+    const dock = $('dock');
+    if (!dock) return;
+    dock.innerHTML = '';
+    ['cursor', 'trend', 'channel', 'fib', 'long_pos', 'short_pos', 'rect', 'brush', 'text', 'price_range', 'erase'].forEach((id) => {
+      const spec = window.FXWTools.ALL_TOOLS[id]; if (!spec) return;
+      const b = document.createElement('button');
+      b.className = 'dock-btn' + (tool === id ? ' on' : '');
+      b.title = spec.name;
+      b.setAttribute('aria-label', spec.name);
+      b.innerHTML = window.FXWTools.svgIcon(id);
+      b.onclick = () => selectTool(id);
+      dock.append(b);
+    });
+
+    const sep = document.createElement('div'); sep.className = 'dock-sep'; dock.append(sep);
+
+    const addCtrl = (cls, title, svg, fn) => {
+      const b = document.createElement('button');
+      b.className = 'dock-btn ' + cls;
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.innerHTML = svg;
+      b.onclick = fn;
+      dock.append(b);
+    };
+
+    addCtrl('star-dock', 'All Drawing Tools & Favourites', '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.4L20.5 9l-4.3 4 1.1 5.8L12 16l-5.3 2.8L7.8 13 3.5 9l5.9-.6z"/></svg>', () => openPanel('toolp'));
+    addCtrl(S.magnet ? 'on' : '', 'Magnet Snap (OHLC)', '<svg viewBox="0 0 24 24"><path d="M6 3v7a6 6 0 0 0 12 0V3M6 7h4M14 7h4"/></svg>', () => { S.magnet = !S.magnet; save(); renderDock(); say(S.magnet ? 'Magnet ON' : 'Magnet OFF'); });
+    addCtrl(S.stayDraw ? 'on' : '', 'Stay in Drawing Mode', '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/></svg>', () => { S.stayDraw = !S.stayDraw; save(); renderDock(); });
+    addCtrl(S.lockDraw ? 'on' : '', 'Lock All Drawings', '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>', () => { S.lockDraw = !S.lockDraw; save(); renderDock(); });
+    addCtrl(S.hideDraw ? 'on' : '', 'Hide / Show Drawings', '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', () => { S.hideDraw = !S.hideDraw; save(); renderDock(); renderAllOverlays(); });
+    addCtrl('', 'Undo Drawing (Ctrl+Z)', '<svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>', doUndo);
+    addCtrl('', 'Redo Drawing (Ctrl+Y)', '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 1 0 0 12h3"/></svg>', doRedo);
+  }
+
+  function doUndo() {
+    const last = undoStack.pop(); if (!last) return;
+    redoStack.push({ sym: last.sym, snap: JSON.stringify(S.draw[last.sym] || []) });
+    S.draw[last.sym] = JSON.parse(last.snap);
+    save(); renderAllOverlays();
+  }
+  function doRedo() {
+    const last = redoStack.pop(); if (!last) return;
+    undoStack.push({ sym: last.sym, snap: JSON.stringify(S.draw[last.sym] || []) });
+    S.draw[last.sym] = JSON.parse(last.snap);
+    save(); renderAllOverlays();
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
+    else if (e.key === 'Escape' && picking) { picking = false; cutAgainMode = false; updateCanvasInteractivity(); renderAllOverlays(); say('Cut cancelled'); }
+  });
+
+  /* ---------- Slim Bottom Bar Replay (1x, 2x, 3x, 5x, 7x, 10x) & Paper Trading ---------- */
+  const price = () => {
+    if (!rp) return null;
+    const d = TF[rp.pane.cfg.tf][1];
+    const bars = rp.pane.bars.filter((x) => x.t + d <= rp.now);
+    return bars[bars.length - 1] || null;
+  };
+  const defUnits = () => ({ GOLD: 1, SILVER: 50, 'US OIL': 10, 'S&P 500': 1, NASDAQ: 1, US30: 1, BITCOIN: 0.01 }[rp?.pane.cfg.sym] || 1000);
+  const pnl = (t, x) => {
+    const v = (x - t.entry) * t.side * t.units;
+    return ['USDJPY', 'USDCHF', 'USDCAD'].includes(t.sym) ? v / x : v;
+  };
+
+  function updateReplayBar() {
+    const bar = $('replay-bar');
+    if (!bar) return;
+    if (!rp) { bar.classList.remove('on'); return; }
+    bar.classList.add('on');
+    bar.innerHTML = '';
+
+    const tag = document.createElement('span');
+    tag.className = 'rp-tag';
+    tag.textContent = rp.timer ? 'HISTORICAL REPLAY · PLAYING' : 'HISTORICAL REPLAY';
+
+    const curBar = price();
+    const info = document.createElement('span');
+    info.className = 'rp-info';
+    info.textContent = curBar ? new Date((curBar.t - 10800) * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+
+    const mk = (txt, fn, cls) => {
+      const b = document.createElement('button');
+      b.textContent = txt; if (cls) b.className = cls; b.onclick = fn; return b;
+    };
+
+    bar.append(
+      tag,
+      mk('✂ Cut', enterCutAgain, 'warn-btn'),
+      mk('-50', () => jumpBars(-50)),
+      mk('-20', () => jumpBars(-20)),
+      mk('◀', () => jumpBars(-1)),
+      mk(rp.timer ? '⏸' : '▶', togglePlayReplay, rp.timer ? 'on' : ''),
+      mk('▶|', nextBar),
+      ...REPLAY_SPEEDS.map((sp) => mk(sp.label, () => setSpeed(sp.ms, sp.label), rp.speedLabel === sp.label ? 'on' : '')),
+      info,
+      mk('Tracker', () => { btTab = 'perf'; openPanel('replay'); }),
+      mk('Exit', () => { endReplay(); $('panel').style.display = 'none'; }, 'danger')
+    );
+  }
+
+  function enterPickReplay() {
+    const p = active();
+    if (!p || p.tvMode || !p.bars.length) {
+      return say('Load a Lightweight Charts market first (Deriv, Bitcoin or CSV)');
+    }
+    picking = true;
+    cutAgainMode = false;
+    tool = 'cursor';
+    updateCanvasInteractivity();
+    renderDock();
+    renderFavBar();
+    $('panel').style.display = 'none';
+    say('Click any historical candle to start Bar Replay (Esc to cancel)');
+    renderAllOverlays();
+  }
+
+  function startReplay(p, cutTime) {
+    picking = false;
+    cutAgainMode = false;
+    const step = TF[p.cfg.tf][1];
+    rp = { pane: p, now: cutTime + step, firstCut: cutTime, ms: 1000, speedLabel: '1x', timer: null };
+    updateCanvasInteractivity();
+    applySeriesData(p);
+    updateReplayBar();
+    say('Historical Replay active — select speed 1x to 10x below');
+  }
+
+  function enterCutAgain() {
+    if (!rp) return;
+    if (rp.timer) { clearInterval(rp.timer); rp.timer = null; }
+    picking = true;
+    cutAgainMode = true;
+    tool = 'cursor';
+    updateCanvasInteractivity();
+    applySeriesData(rp.pane);
+    updateReplayBar();
+    say('Click any earlier candle to cut further back (Esc to cancel)');
+  }
+
+  function applyNewCut(p, newCutTime) {
+    picking = false;
+    cutAgainMode = false;
+    const step = TF[p.cfg.tf][1];
+    rp.now = newCutTime + step;
+    acct.pos = acct.pos.filter((pos) => (pos.barT || 0) <= newCutTime);
+    updateCanvasInteractivity();
+    applySeriesData(p);
+    updateReplayBar();
+    say('Re-cut historical replay bar');
+  }
+
+  function jumpBars(delta) {
+    if (!rp) return;
+    const d = TF[rp.pane.cfg.tf][1];
+    const bars = rp.pane.bars;
+    const visCount = bars.filter((x) => x.t + d <= rp.now).length;
+    const targetIdx = Math.max(5, Math.min(bars.length - 1, visCount - 1 + delta));
+    rp.now = bars[targetIdx].t + d;
+    if (delta < 0) acct.pos = acct.pos.filter((pos) => (pos.barT || 0) <= bars[targetIdx].t);
+    afterReplayStep();
+  }
+
+  function togglePlayReplay() {
+    if (!rp) return;
+    if (rp.timer) { clearInterval(rp.timer); rp.timer = null; }
+    else rp.timer = setInterval(nextBar, rp.ms);
+    updateReplayBar();
+    if ($('panel').style.display === 'block' && $('panel').dataset.n === 'replay' && btTab !== 'trade') openPanel('replay');
+  }
+
+  function setSpeed(ms, label) {
+    if (!rp) return;
+    rp.ms = ms;
+    rp.speedLabel = label;
+    if (rp.timer) { clearInterval(rp.timer); rp.timer = setInterval(nextBar, rp.ms); }
+    updateReplayBar();
+    say(`Replay speed: ${label}`);
+  }
+
+  function endReplay() {
+    if (!rp) { picking = false; cutAgainMode = false; updateCanvasInteractivity(); return; }
+    clearInterval(rp.timer);
+    if (acct.pos.length) {
+      const k = price();
+      if (k) acct.pos.slice().forEach((t) => closeTrade(t, k.c, 'REPLAY_EXIT'));
+    }
+    const oldPane = rp.pane;
+    rp = null; picking = false; cutAgainMode = false;
+    updateCanvasInteractivity();
+    save(); updateReplayBar(); say('Returned to live chart');
+    if (oldPane) loadPane(oldPane);
+  }
+
+  function nextBar() {
+    if (!rp) return;
+    const d = TF[rp.pane.cfg.tf][1];
+    const k = rp.pane.bars.find((x) => x.t + d > rp.now);
+    if (!k) {
+      clearInterval(rp.timer); rp.timer = null;
+      say('Reached end of loaded historical candles');
+      updateReplayBar();
+      return;
+    }
+    rp.now = k.t + d;
+    for (const t of acct.pos.slice()) {
+      const hitSL = t.sl && (t.side > 0 ? k.l <= t.sl : k.h >= t.sl);
+      const hitTP = t.tp && (t.side > 0 ? k.h >= t.tp : k.l <= t.tp);
+      if (hitSL) closeTrade(t, t.side > 0 ? Math.min(k.o, t.sl) : Math.max(k.o, t.sl), 'SL');
+      else if (hitTP) closeTrade(t, t.side > 0 ? Math.max(k.o, t.tp) : Math.min(k.o, t.tp), 'TP');
+    }
+    afterReplayStep();
+  }
+
+  function placeOrder(side, units, sl, tp) {
+    const k = price();
+    if (!k) return say('Wait for candles to load');
+    const e = k.c;
+    if (!(units > 0)) return say('Enter units above zero');
+    if (sl && (e - sl) * side <= 0) return say('Stop loss is on the wrong side of price');
+    if (tp && (tp - e) * side <= 0) return say('Take profit is on the wrong side of price');
+    const rrr = window.FXWBacktest.calcRRR(side, e, sl, tp);
+    acct.units = units;
+    acct.pos.push({
+      id: 'T' + Date.now() + Math.floor(Math.random() * 999),
+      sym: rp.pane.cfg.sym, side, units, entry: e,
+      sl: sl || 0, tp: tp || 0, rrr,
+      barT: k.t, openedAt: Date.now(),
+    });
+    say(`${side > 0 ? 'LONG' : 'SHORT'} @ ${e.toFixed(SYMS[rp.pane.cfg.sym][0])}`);
+    afterReplayStep();
+  }
+
+  function closeTrade(t, exitPx, reason = 'MANUAL') {
+    const pl = pnl(t, exitPx);
+    acct.bal += pl;
+    const closed = {
+      id: t.id || ('T' + Date.now()),
+      sym: t.sym, side: t.side, units: t.units,
+      entry: t.entry, exit: exitPx, sl: t.sl || 0, tp: t.tp || 0,
+      rrr: window.FXWBacktest.calcRRR(t.side, t.entry, t.sl, t.tp),
+      pl, reason, startCap: acct.start, endCap: acct.bal,
+      openedAt: t.openedAt || Date.now(), closedAt: Date.now(),
+    };
+    acct.hist.push(closed);
+    const idx = acct.pos.indexOf(t);
+    if (idx >= 0) acct.pos.splice(idx, 1);
+    if (window.FXWSupabase && window.FXWSupabase.isAuthenticated()) {
+      window.FXWSupabase.upsertPaperTrade(closed).catch(() => {});
+    }
+  }
+
+  function afterReplayStep() {
+    save();
+    if (rp) applySeriesData(rp.pane);
+    updateReplayBar();
+    // Avoid wiping focused inputs while typing in the order ticket
+    const P = $('panel');
+    if (P && P.style.display === 'block' && P.dataset.n === 'replay' && document.activeElement?.tagName !== 'INPUT') {
+      openPanel('replay');
+    }
+  }
+
+  /* ---------- Saved Layouts Capture & Restore (IndexedDB via FXWLayouts) ---------- */
+  function captureProLayout(name) {
+    let visibleRange = null;
+    try { if (active()?.chart) visibleRange = active().chart.timeScale().getVisibleLogicalRange(); } catch (e) {}
+    return {
+      name,
+      scope: 'pro',
+      symbol: active()?.cfg.sym || 'BITCOIN',
+      timeframe: active()?.cfg.tf || 'M15',
+      source: provider(active()?.cfg.sym || 'BITCOIN'),
+      visibleRange,
+      candleSettings: S.candleSettings,
+      drawings: S.draw,
+      layoutCount: S.layout,
+      panes: S.panes,
+      favTool: S.favTool,
+      favTF: S.favTF,
+      toolbarPrefs: { magnet: S.magnet, stayDraw: S.stayDraw, hideDraw: S.hideDraw, lockDraw: S.lockDraw },
+    };
+  }
+
+  function applyProLayout(ly) {
+    if (ly.layoutCount) S.layout = ly.layoutCount;
+    if (Array.isArray(ly.panes) && ly.panes.length) S.panes = JSON.parse(JSON.stringify(ly.panes));
+    else if (ly.symbol) S.panes = [{ sym: ly.symbol, tf: ly.timeframe || 'M15', ind: {} }];
+    if (ly.drawings && typeof ly.drawings === 'object') S.draw = JSON.parse(JSON.stringify(ly.drawings));
+    if (ly.candleSettings) S.candleSettings = Object.assign({}, DEF.candleSettings, ly.candleSettings);
+    if (Array.isArray(ly.favTool) && ly.favTool.length) S.favTool = ly.favTool.filter((id) => window.FXWTools.ALL_TOOLS[id]);
+    if (Array.isArray(ly.favTF) && ly.favTF.length) S.favTF = ly.favTF.slice();
+    if (ly.toolbarPrefs) Object.assign(S, ly.toolbarPrefs);
+    save();
+    renderDock();
+    renderFavBar();
+    build();
+    if (ly.visibleRange && panes[0]) {
+      setTimeout(() => loadPane(panes[0], ly.visibleRange), 120);
+    }
+    say(`Loaded layout: ${ly.name}`);
+  }
+
+  /* ---------- Overlay Panels ---------- */
+  function openPanel(name) {
+    const P = $('panel');
+    P.style.display = 'block';
+    P.dataset.n = name;
+    P.innerHTML = '';
+
+    const head = document.createElement('div'); head.className = 'panel-head';
+    const titleMap = {
+      toolp: 'All TradingView Drawing Tools — Star (★) for Floating Favourites Bar',
+      tfp: 'Favourite Timeframes',
+      ind: 'Indicators & CSV Import',
+      layouts: 'Saved Chart Layouts (IndexedDB) & Multi-Chart Grid',
+      sessions: 'Saved Candle Sessions',
+      replay: 'Bar Replay & Paper Money Backtest Tracker',
+    };
+    head.innerHTML = `<span class="panel-title">${titleMap[name] || name}</span>`;
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '✕ Close';
+    closeBtn.onclick = () => (P.style.display = 'none');
+    head.append(closeBtn);
+    P.append(head);
+
+    const row = (...els) => { const d = document.createElement('div'); d.className = 'row'; d.append(...els); P.append(d); return d; };
+    const btn = (t, f, cls) => { const b = document.createElement('button'); b.textContent = t; b.onclick = f; if (cls) b.className = cls; return b; };
+    const num = (v, ph) => { const i = document.createElement('input'); i.type = 'number'; i.step = 'any'; i.value = v; i.placeholder = ph || ''; return i; };
+    const txt = (t, cls) => { const s = document.createElement('span'); s.textContent = t; if (cls) s.className = cls; return s; };
+
+    /* --- ALL TRADINGVIEW TOOLS --- */
+    if (name === 'toolp') {
+      row(txt('Click any tool to draw. Star (★) tools to pin them in the floating toolbar along the top of the chart (works in fullscreen).'));
+      window.FXWTools.TOOL_CATEGORIES.forEach((cat) => {
+        const ct = document.createElement('div');
+        ct.className = 'tool-cat-title';
+        ct.textContent = `${cat.name} (${cat.tools.length})`;
+        P.append(ct);
+        const grid = document.createElement('div');
+        grid.className = 'tool-grid';
+        cat.tools.forEach((t) => {
+          const isFav = S.favTool.includes(t.id);
+          const item = document.createElement('div');
+          item.className = 'tool-item' + (tool === t.id ? ' active' : '');
+          const pick = document.createElement('button');
+          pick.className = 'pick-btn';
+          pick.innerHTML = `${window.FXWTools.svgIcon(t.id)}<span>${t.name}</span>`;
+          pick.onclick = () => { selectTool(t.id); P.style.display = 'none'; };
+          const star = document.createElement('button');
+          star.className = 'star-btn' + (isFav ? ' on' : '');
+          star.textContent = isFav ? '★' : '☆';
+          star.title = isFav ? 'Remove from floating favourites toolbar' : 'Add to floating favourites toolbar';
+          star.onclick = () => {
+            S.favTool = isFav ? S.favTool.filter((x) => x !== t.id) : [...S.favTool, t.id];
+            save(); renderFavBar(); openPanel('toolp');
+          };
+          item.append(pick, star);
+          grid.append(item);
+        });
+        P.append(grid);
+      });
+    }
+
+    /* --- FAVOURITE TIMEFRAMES --- */
+    if (name === 'tfp') {
+      row(...Object.keys(TF).map((k) => {
+        const on = S.favTF.includes(k);
+        return btn((on ? '★ ' : '☆ ') + TF[k][0], () => {
+          S.favTF = Object.keys(TF).filter((x) => (x === k ? !on : S.favTF.includes(x)));
+          save(); tfbar(); openPanel('tfp');
+        }, on ? 'on' : '');
+      }));
+    }
+
+    /* --- INDICATORS & CANDLE COLORS --- */
+    if (name === 'ind') {
+      const I = active().cfg.ind;
+      const apply = () => { save(); applySeriesData(active()); openPanel('ind'); };
+      const e = num(I.ema || 50), m = num(I.sma || 200);
+      row(txt('EMA Period:'), e, btn(I.ema ? 'Remove EMA' : 'Add EMA', () => { I.ema = I.ema ? 0 : Math.max(1, Math.round(+e.value) || 50); apply(); }, I.ema ? 'on' : ''));
+      row(txt('SMA Period:'), m, btn(I.sma ? 'Remove SMA' : 'Add SMA', () => { I.sma = I.sma ? 0 : Math.max(1, Math.round(+m.value) || 200); apply(); }, I.sma ? 'on' : ''));
+      row(
+        btn('DATE Engulfing Signals', () => { I.engulf = !I.engulf; apply(); }, I.engulf ? 'on' : ''),
+        btn(S.candleSettings.gridVisible ? 'Hide Grid' : 'Show Grid', () => {
+          S.candleSettings.gridVisible = !S.candleSettings.gridVisible;
+          save();
+          if (active().chart) {
+            active().chart.applyOptions({
+              grid: {
+                vertLines: { color: S.candleSettings.gridVisible ? 'rgba(0,191,255,0.10)' : 'transparent' },
+                horzLines: { color: S.candleSettings.gridVisible ? 'rgba(0,191,255,0.10)' : 'transparent' },
+              },
+            });
+          }
+          openPanel('ind');
+        }),
+        btn('Clear Drawings on ' + active().cfg.sym, () => {
+          if (!confirm(`Clear all drawings on ${active().cfg.sym}?`)) return;
+          pushUndo(active().cfg.sym);
+          delete S.draw[active().cfg.sym];
+          save(); renderAllOverlays();
+        }, 'danger')
+      );
+      const f = document.createElement('input'); f.type = 'file'; f.accept = '.csv';
+      f.onchange = async () => {
+        const t = await f.files[0].text();
+        csv = t.trim().split(/\r?\n/).map((l) => {
+          const v = l.split(/[,;\t]/);
+          return { t: isNaN(+v[0]) ? Math.floor(Date.parse(v[0]) / 1000) : Math.floor(+v[0]), o: +v[1], h: +v[2], l: +v[3], c: +v[4] };
+        }).filter((x) => [x.t, x.o, x.h, x.l, x.c].every(isFinite)).sort((a, b) => a.t - b.t);
+        endReplay(); delete active().cfg.session; active().cfg.sym = 'CSV'; $('sym').value = 'CSV'; loadPane(active());
+        say(`${csv.length} CSV candles loaded`);
+      };
+      row(txt('Import CSV (time,o,h,l,c):'), f);
+    }
+
+    /* --- SAVED CHART LAYOUTS (INDEXEDDB) + MULTI-CHART GRID --- */
+    if (name === 'layouts') {
+      row(txt('Multi-Chart Grid:'), ...[1, 2, 3, 4, 6, 8, 9, 12].map((n) => btn(String(n), () => { S.layout = n; save(); build(); openPanel('layouts'); }, S.layout === n ? 'on' : '')));
+
+      const nameIn = document.createElement('input');
+      nameIn.placeholder = 'Layout name (e.g. BTC 15m DATE)';
+      nameIn.style.flex = '1'; nameIn.style.minWidth = '180px';
+      row(nameIn, btn('Save New Layout', async () => {
+        const nm = nameIn.value.trim();
+        if (!nm) return say('Enter a layout name first');
+        try {
+          await window.FXWLayouts.save(captureProLayout(nm));
+          nameIn.value = '';
+          say(`Saved layout "${nm}" to IndexedDB`);
+          openPanel('layouts');
+        } catch (e) { say(e.message); }
+      }, 'on'));
+
+      const listBox = document.createElement('div');
+      P.append(listBox);
+      window.FXWLayouts.list().then((items) => {
+        if (!items.length) {
+          listBox.innerHTML = '<p style="color:#6DA9BE;margin:8px 0;">No saved layouts yet. Layouts persist locally in IndexedDB with zero login required.</p>';
+          return;
+        }
+        items.forEach((ly) => {
+          const r = document.createElement('div'); r.className = 'layout-row';
+          const meta = document.createElement('div'); meta.className = 'layout-meta';
+          meta.innerHTML = `<span class="layout-name">${ly.name.replace(/</g, '&lt;')}</span><span class="layout-sub">${ly.symbol} · ${ly.timeframe} · ${ly.scope.toUpperCase()} · ${window.FXWLayouts.countDrawings(ly)} drawing(s) · ${new Date(ly.updatedAt).toLocaleString()}</span>`;
+          const acts = document.createElement('div'); acts.className = 'row'; acts.style.margin = '0';
+          acts.append(
+            btn('Load', () => { applyProLayout(ly); P.style.display = 'none'; }, 'on'),
+            btn('Update', async () => {
+              if (!confirm(`Overwrite layout "${ly.name}" with current chart state?`)) return;
+              await window.FXWLayouts.update(ly.id, captureProLayout(ly.name));
+              say(`Updated "${ly.name}"`); openPanel('layouts');
+            }),
+            btn('Rename', async () => {
+              const nm = prompt('New name:', ly.name);
+              if (!nm || !nm.trim()) return;
+              await window.FXWLayouts.rename(ly.id, nm.trim());
+              say(`Renamed to "${nm.trim()}"`); openPanel('layouts');
+            }),
+            btn('Duplicate', async () => {
+              await window.FXWLayouts.duplicate(ly.id);
+              openPanel('layouts');
+            }),
+            btn('Delete', async () => {
+              if (!confirm(`Delete layout "${ly.name}" permanently?`)) return;
+              await window.FXWLayouts.remove(ly.id);
+              say(`Deleted "${ly.name}"`); openPanel('layouts');
+            }, 'danger')
+          );
+          r.append(meta, acts);
+          listBox.append(r);
+        });
+      });
+
+      const imp = document.createElement('input'); imp.type = 'file'; imp.accept = '.json,application/json'; imp.style.display = 'none';
+      imp.onchange = async (e) => {
+        const f = e.target.files?.[0]; if (!f) return;
+        try { const n = await window.FXWLayouts.importJSON(await f.text()); say(`Imported ${n} layout(s)`); openPanel('layouts'); }
+        catch (err) { say('Invalid layout JSON'); }
+      };
+      row(
+        btn('Export Layouts JSON', async () => {
+          const raw = await window.FXWLayouts.exportAllJSON();
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
+          a.download = `FXWINNERS-layouts-${new Date().toISOString().slice(0, 10)}.json`;
+          a.click();
+        }),
+        btn('Import JSON', () => imp.click()),
+        imp
+      );
+    }
+
+    /* --- SESSIONS (LOCAL + OPTIONAL SUPABASE) --- */
+    if (name === 'sessions') {
+      const i = document.createElement('input'); i.placeholder = 'Session name (e.g. BTC-NY)';
+      const put = (n, d) => idb('put', 'session|' + n, d);
+      const use = (n) => {
+        endReplay();
+        idb('get', 'session|' + n).then((d) => {
+          if (!d) return;
+          const p = active(); p.cfg.sym = d.sym; p.cfg.tf = d.tf; p.cfg.session = n;
+          $('sym').value = d.sym; save(); tfbar(); loadPane(p); P.style.display = 'none';
+        });
+      };
+      row(i, btn('Save Chart Candles', async () => {
+        const n = i.value.trim().replace(/[^A-Za-z0-9_-]+/g, '-'), p = active();
+        if (!n || !p.bars.length) return say('Enter a name and load candles first');
+        say((await put(n, { sym: p.cfg.sym, tf: p.cfg.tf, bars: p.bars })) ? 'Saved on device: ' + n : 'Save failed');
+        openPanel('sessions');
+      }, 'on'));
+      const local = row(txt('Device:'));
+      idb('keys').then((k) => (k || []).filter((x) => String(x).startsWith('session|')).forEach((x) => {
+        const n = x.slice(8);
+        local.append(btn(n, () => use(n)), btn('✕', async () => { await idb('del', x); openPanel('sessions'); }, 'danger'));
+      }));
+    }
+
+    /* --- BAR REPLAY & 17-METRIC BACKTEST TRACKER --- */
+    if (name === 'replay') {
+      const k = rp ? price() : null;
+      const curPx = k ? k.c : 0;
+      const uPnL = rp ? acct.pos.reduce((a, t) => a + pnl(t, curPx), 0) : 0;
+      const M = window.FXWBacktest.computeMetrics(acct, uPnL);
+
+      const tabs = document.createElement('div'); tabs.className = 'bt-tabs';
+      tabs.append(
+        btn('Trade Ticket & Positions', () => { btTab = 'trade'; openPanel('replay'); }, btTab === 'trade' ? 'on' : ''),
+        btn('Performance Tracker (17 KPIs)', () => { btTab = 'perf'; openPanel('replay'); }, btTab === 'perf' ? 'on' : ''),
+        btn(`Trade Journal (${acct.hist.length})`, () => { btTab = 'journal'; openPanel('replay'); }, btTab === 'journal' ? 'on' : '')
+      );
+      P.append(tabs);
+
+      if (!rp) {
+        row(btn('✂ Choose Starting Candle on Chart', enterPickReplay, 'warn-btn'));
+      } else {
+        row(
+          btn('✂ Cut Again', enterCutAgain, 'warn-btn'),
+          btn(rp.timer ? '⏸ Pause' : '▶ Play', togglePlayReplay, rp.timer ? 'on' : ''),
+          btn('Exit Replay', () => { endReplay(); openPanel('replay'); }, 'danger')
+        );
+      }
+
+      if (btTab === 'trade') {
+        if (rp) {
+          const dec = SYMS[rp.pane.cfg.sym][0];
+          const uIn = num(acct.units || defUnits(), 'Units');
+          const slIn = num('', 'SL');
+          const tpIn = num('', 'TP');
+          const rrrOut = txt('R:R —', 'rrr-badge');
+          const updateRRR = () => {
+            const pNow = price()?.c || 0;
+            const slv = +slIn.value, tpv = +tpIn.value;
+            const sg = slv ? (pNow > slv ? 1 : -1) : tpv ? (tpv > pNow ? 1 : -1) : 1;
+            rrrOut.textContent = 'R:R ' + window.FXWBacktest.formatRRR(window.FXWBacktest.calcRRR(sg, pNow, slv, tpv));
+          };
+          slIn.oninput = tpIn.oninput = updateRRR;
+          row(txt('Units'), uIn, txt('SL'), slIn, txt('TP'), tpIn, rrrOut);
+          row(
+            btn('▲ BUY / LONG', () => placeOrder(1, +uIn.value, +slIn.value, +tpIn.value), 'buy-btn'),
+            btn('▼ SELL / SHORT', () => placeOrder(-1, +uIn.value, +slIn.value, +tpIn.value), 'sell-btn'),
+            btn('Close All', () => { const c = price(); if (c) acct.pos.slice().forEach((t) => closeTrade(t, c.c, 'CLOSE_ALL')); afterReplayStep(); }, 'danger'),
+            txt(`Price: ${curPx.toFixed(dec)} | Equity: $${M.equity.toFixed(2)} | Open PnL: ${uPnL >= 0 ? '+' : ''}$${uPnL.toFixed(2)}`)
+          );
+        }
+
+        if (acct.pos.length) {
+          const wrap = document.createElement('div'); wrap.className = 'bt-table-wrap';
+          const tbl = document.createElement('table'); tbl.className = 'bt-table';
+          tbl.innerHTML = `<thead><tr><th>Pair</th><th>Side</th><th>Entry</th><th>Stop Loss</th><th>Take Profit</th><th>RRR</th><th>PnL</th><th>Actions</th></tr></thead><tbody></tbody>`;
+          const tb = tbl.querySelector('tbody');
+          acct.pos.forEach((t) => {
+            const dec = SYMS[t.sym]?.[0] ?? 5;
+            const live = rp ? pnl(t, curPx) : 0;
+            const rrr = window.FXWBacktest.calcRRR(t.side, t.entry, t.sl, t.tp);
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+              <td>${t.sym}</td>
+              <td class="${t.side > 0 ? 'side-long' : 'side-short'}">${t.side > 0 ? 'LONG' : 'SHORT'}</td>
+              <td>${t.entry.toFixed(dec)}</td>
+              <td><input type="number" step="any" class="ed-sl" value="${t.sl || ''}"></td>
+              <td><input type="number" step="any" class="ed-tp" value="${t.tp || ''}"></td>
+              <td><span class="rrr-badge">${window.FXWBacktest.formatRRR(rrr)}</span></td>
+              <td class="${live >= 0 ? 'side-long' : 'side-short'}">${live >= 0 ? '+' : ''}$${live.toFixed(2)}</td>
+              <td></td>
+            `;
+            const slEl = tr.querySelector('.ed-sl'), tpEl = tr.querySelector('.ed-tp');
+            tr.lastElementChild.append(
+              btn('Update', () => {
+                const ns = +slEl.value || 0, nt = +tpEl.value || 0;
+                if (ns && (curPx - ns) * t.side <= 0) return say('SL must be on risk side');
+                if (nt && (nt - curPx) * t.side <= 0) return say('TP must be on reward side');
+                t.sl = ns; t.tp = nt; t.rrr = window.FXWBacktest.calcRRR(t.side, t.entry, t.sl, t.tp);
+                afterReplayStep();
+              }, 'on'),
+              ' ',
+              btn('BE', () => { t.sl = t.entry; t.rrr = window.FXWBacktest.calcRRR(t.side, t.entry, t.sl, t.tp); afterReplayStep(); }),
+              ' ',
+              btn('Close', () => { closeTrade(t, curPx || t.entry, 'MANUAL'); afterReplayStep(); }, 'danger')
+            );
+            tb.append(tr);
+          });
+          wrap.append(tbl); P.append(wrap);
+        }
+
+        const capIn = num(acct.start);
+        row(
+          txt('Starting Capital $:'), capIn,
+          btn('Reset Backtest Account', () => {
+            if (!confirm('Reset backtest account and trade journal?')) return;
+            const v = Math.max(100, +capIn.value || 10000);
+            acct = { start: v, bal: v, pos: [], hist: [] };
+            save(); openPanel('replay');
+          }, 'danger'),
+          btn('Export CSV', () => window.FXWBacktest.exportCSV(acct.hist))
+        );
+      }
+
+      if (btTab === 'perf') {
+        const eqWrap = document.createElement('div'); eqWrap.className = 'eq-canvas-wrap';
+        eqWrap.innerHTML = `<canvas id="eq-cv"></canvas>`;
+        P.append(eqWrap);
+        const kpis = [
+          ['Starting Capital', `$${M.startCap.toFixed(2)}`, 'ice'],
+          ['Ending Capital', `$${M.equity.toFixed(2)}`, M.equity >= M.startCap ? 'pos' : 'neg'],
+          ['Growth %', `${M.growthPct >= 0 ? '+' : ''}${M.growthPct.toFixed(2)}%`, M.growthPct >= 0 ? 'pos' : 'neg'],
+          ['Total PnL', `${M.netPnL >= 0 ? '+' : ''}$${M.netPnL.toFixed(2)}`, M.netPnL >= 0 ? 'pos' : 'neg'],
+          ['Winrate %', `${M.winRate.toFixed(1)}%`, M.winRate >= 50 ? 'pos' : 'gold'],
+          ['Winning Trades', String(M.winCount), 'pos'],
+          ['Losing Trades', String(M.lossCount), 'neg'],
+          ['Best Asset', M.bestAsset === '—' ? '—' : `${M.bestAsset} ($${M.bestAssetPnL.toFixed(2)})`, 'gold'],
+          ['Net Profit', `$${M.netProfit.toFixed(2)}`, 'pos'],
+          ['Gross Profit', `$${M.grossProfit.toFixed(2)}`, 'pos'],
+          ['Net Loss', `$${M.netLoss.toFixed(2)}`, 'neg'],
+          ['Gross Loss', `-$${M.grossLossAbs.toFixed(2)}`, 'neg'],
+          ['Max Equity DD', `$${M.maxDD.toFixed(2)} (${M.maxDDPct.toFixed(2)}%)`, 'neg'],
+          ['Min Equity DD', `$${M.minDD.toFixed(2)} (${M.minDDPct.toFixed(2)}%)`, 'gold'],
+          ['Profit Factor', M.profitFactor === Infinity ? '∞' : M.profitFactor.toFixed(2), M.profitFactor >= 1.5 ? 'pos' : 'gold'],
+          ['Expected Return', `${M.expectancy >= 0 ? '+' : ''}$${M.expectancy.toFixed(2)}/tr`, M.expectancy >= 0 ? 'pos' : 'neg'],
+          ['ROI %', `${M.roiPct >= 0 ? '+' : ''}${M.roiPct.toFixed(2)}%`, M.roiPct >= 0 ? 'pos' : 'neg'],
+          ['Yield / Time', `${M.yieldPctPerDay >= 0 ? '+' : ''}${M.yieldPctPerDay.toFixed(2)}%/day`, 'ice'],
+        ];
+        const grid = document.createElement('div'); grid.className = 'kpi-grid';
+        kpis.forEach(([lbl, val, cls]) => {
+          const box = document.createElement('div'); box.className = 'kpi-box';
+          box.innerHTML = `<div class="k-lbl">${lbl}</div><div class="k-val ${cls}">${val}</div>`;
+          grid.append(box);
+        });
+        P.append(grid);
+        row(btn('Export Full CSV', () => window.FXWBacktest.exportCSV(acct.hist), 'on'));
+        requestAnimationFrame(() => window.FXWBacktest.drawEquityCurve($('eq-cv'), M.curve, M.startCap));
+      }
+
+      if (btTab === 'journal') {
+        if (!acct.hist.length) {
+          row(txt('No closed trades yet. Run Bar Replay and close trades to build your journal.'));
+        } else {
+          const wrap = document.createElement('div'); wrap.className = 'bt-table-wrap';
+          const tbl = document.createElement('table'); tbl.className = 'bt-table';
+          tbl.innerHTML = `<thead><tr><th>#</th><th>Asset</th><th>Side</th><th>Entry</th><th>Exit</th><th>SL / TP</th><th>RRR</th><th>Reason</th><th>PnL</th></tr></thead><tbody></tbody>`;
+          const tb = tbl.querySelector('tbody');
+          acct.hist.slice().reverse().forEach((h, idx) => {
+            const dec = SYMS[h.sym]?.[0] ?? 5;
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+              <td>${acct.hist.length - idx}</td>
+              <td>${h.sym}</td>
+              <td class="${h.side > 0 ? 'side-long' : 'side-short'}">${h.side > 0 ? 'LONG' : 'SHORT'}</td>
+              <td>${Number(h.entry).toFixed(dec)}</td>
+              <td>${Number(h.exit).toFixed(dec)}</td>
+              <td>${h.sl ? Number(h.sl).toFixed(dec) : '—'} / ${h.tp ? Number(h.tp).toFixed(dec) : '—'}</td>
+              <td>${window.FXWBacktest.formatRRR(h.rrr)}</td>
+              <td>${h.reason || 'MANUAL'}</td>
+              <td class="${h.pl >= 0 ? 'side-long' : 'side-short'}">${h.pl >= 0 ? '+' : ''}$${Number(h.pl).toFixed(2)}</td>
+            `;
+            tb.append(tr);
+          });
+          wrap.append(tbl); P.append(wrap);
+        }
+      }
+    }
+  }
+
+  /* ---------- Wire Top Toolbar & Direct Hash Destinations ---------- */
+  Object.keys(SYMS).forEach((k) => $('sym').add(new Option(k, k)));
+  $('sym').onchange = () => {
+    endReplay();
+    delete active().cfg.session;
+    active().cfg.sym = $('sym').value;
+    save(); loadPane(active());
+  };
+  document.querySelectorAll('[data-panel]').forEach((b) => {
+    b.onclick = () => {
+      const P = $('panel');
+      if (P.style.display === 'block' && P.dataset.n === b.dataset.panel) P.style.display = 'none';
+      else openPanel(b.dataset.panel);
+    };
+  });
+  $('replay-btn').onclick = () => {
+    if (rp) { btTab = 'trade'; openPanel('replay'); }
+    else enterPickReplay();
+  };
+  $('bt-btn').onclick = () => { btTab = 'perf'; openPanel('replay'); };
+  $('fit').onclick = () => panes.forEach((p) => { try { p.chart?.timeScale().fitContent(); } catch (e) {} });
+  $('full').onclick = () => {
+    const a = $('app');
+    if (document.fullscreenElement) return document.exitFullscreen();
+    if (a.classList.contains('fake')) { a.classList.remove('fake'); return shape(); }
+    if (a.requestFullscreen) a.requestFullscreen().catch(() => { a.classList.add('fake'); shape(); });
+    else { a.classList.add('fake'); shape(); }
+  };
+
+  window.addEventListener('resize', shape);
+  document.addEventListener('fullscreenchange', () => setTimeout(shape, 100));
+
+  renderDock();
+  renderFavBar();
+  build();
+
+  // Direct destination hash handling (from Homepage Feature Tour!)
+  const h = location.hash.replace('#', '').toLowerCase();
+  if (h === 'tools') openPanel('toolp');
+  else if (h === 'layouts') openPanel('layouts');
+  else if (h === 'backtest') { btTab = 'perf'; openPanel('replay'); }
+  else if (h === 'replay') setTimeout(enterPickReplay, 600);
+})();
