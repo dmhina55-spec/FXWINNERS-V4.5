@@ -101,6 +101,7 @@
   let btTab = 'trade'; // 'trade' | 'perf' | 'journal'
 
   const dk = (p) => { const i = panes.indexOf(p); return i > 0 ? p.cfg.sym + '#' + i : p.cfg.sym; };
+  let panelMin = false, barMin = false;
   let sel = null, wsTimer = null, syncing = false;
   const say = (t) => { const el = $('msg'); if (el) el.textContent = t; };
   function save() {
@@ -493,7 +494,8 @@
     // Draw saved + active drawing objects (unless hidden)
     if (!S.hideDraw) {
       const list = (S.draw[dk(p)] || []).concat(p.temp ? [p.temp] : []);
-      for (const d of list) window.FXWTools.drawShape(g, d, m, dec, m.pw, m.ph);
+      for (const d of list) { g.setLineDash(d.dash ? [7, 5] : []); window.FXWTools.drawShape(g, d, m, dec, m.pw, m.ph); }
+      g.setLineDash([]);
       if (sel && sel.p === p && list.includes(sel.d)) {
         g.fillStyle = '#fff';
         [sel.d.a, sel.d.b].forEach((q) => g.fillRect(m.X(m.Ix(q.t)) - 5, m.Y(q.p) - 5, 10, 10));
@@ -532,12 +534,73 @@
     g.restore();
   }
 
-  const renderAllOverlays = () => panes.forEach(renderOverlay);
+  const renderAllOverlays = () => { panes.forEach(renderOverlay); selBar(); };
+
+  /* ---------- Floating toolbar for the selected drawing ---------- */
+  const css = document.createElement('style');
+  css.textContent = '#sel-bar{position:absolute;top:54px;left:50%;transform:translateX(-50%);z-index:30;display:none;flex-wrap:wrap;gap:4px;justify-content:center;width:max-content;max-width:94%;padding:5px;background:#06121a;border:1px solid #1b6f8f;border-radius:8px}#sel-bar button,#sel-bar select{min-height:34px;padding:3px 8px}#sel-bar input[type=color]{width:38px;height:34px;padding:0}#sel-bar .set{flex-basis:100%;display:flex;flex-wrap:wrap;gap:4px}#sel-bar .set input{width:110px}#panel.min{top:auto!important;height:auto!important;min-height:0!important;bottom:56px!important}#panel.min>:not(.panel-head){display:none!important}';
+  document.head.append(css);
+  let barFor = null, setOpen = false;
+  const templates = () => json('fxw_tpl', {});
+  function selBar(force) {
+    let bar = $('sel-bar');
+    if (!bar) { bar = document.createElement('div'); bar.id = 'sel-bar'; $('grid-wrap').append(bar); }
+    const d = sel && (S.draw[dk(sel.p)] || []).includes(sel.d) && !S.hideDraw ? sel.d : null;
+    if (!d) { bar.style.display = 'none'; barFor = null; return; }
+    if (barFor === d && !force) return;
+    if (barFor !== d) setOpen = false;
+    barFor = d;
+    bar.style.display = 'flex';
+    bar.innerHTML = '';
+    const el = (tag, props) => Object.assign(document.createElement(tag), props);
+    const change = (fn) => {
+      if (d.locked || S.lockDraw) return say('Unlock the drawing first');
+      pushUndo(dk(sel.p)); fn(); save(); renderAllOverlays(); selBar(true);
+    };
+    const b = (text, title, fn) => el('button', { textContent: text, title, onclick: fn });
+    const color = el('input', { type: 'color', title: 'Color', value: d.col || '#4dd9ff' });
+    color.onchange = () => change(() => (d.col = color.value));
+    const tpl = el('select', { title: 'Apply template' });
+    tpl.add(new Option('Templates', ''));
+    const mine = templates()[d.k] || {};
+    Object.keys(mine).forEach((n) => tpl.add(new Option(n, n)));
+    tpl.onchange = () => tpl.value && change(() => Object.assign(d, mine[tpl.value]));
+    bar.append(
+      color,
+      b((d.w || 1.6) + 'px', 'Line width', () => change(() => (d.w = { 1.6: 2.5, 2.5: 4, 4: 1 }[d.w || 1.6] || 1.6))),
+      b(d.dash ? '┅' : '━', 'Line style', () => change(() => (d.dash = !d.dash))),
+      b('⚙', 'Settings', () => { setOpen = !setOpen; selBar(true); }),
+      b(d.locked ? '🔒' : '🔓', d.locked ? 'Unlock' : 'Lock', () => { d.locked = !d.locked; save(); selBar(true); }),
+      tpl,
+      b('💾', 'Save as template', () => {
+        const n = (prompt('Template name:') || '').trim();
+        if (!n) return;
+        const all = templates();
+        (all[d.k] = all[d.k] || {})[n] = { col: d.col || '#4dd9ff', w: d.w || 1.6, dash: Boolean(d.dash) };
+        store.set('fxw_tpl', JSON.stringify(all)); say('Template saved'); selBar(true);
+      }),
+      b('🗑', 'Delete', deleteSelected),
+      b('✕', 'Deselect', () => { sel = null; renderAllOverlays(); })
+    );
+    if (!setOpen) return;
+    const box = el('div', { className: 'set' });
+    const field = (label, value) => { const i = el('input', { value, placeholder: label }); box.append(label + ' ', i); return i; };
+    const p1 = field('Price 1', d.a.p.toFixed(SYMS[sel.p.cfg.sym][0])), p2 = field('Price 2', d.b.p.toFixed(SYMS[sel.p.cfg.sym][0]));
+    const label = field('Label', d.text || '');
+    box.append(b('Apply', 'Apply', () => change(() => {
+      if (isFinite(+p1.value)) d.a = { ...d.a, p: +p1.value };
+      if (isFinite(+p2.value)) d.b = { ...d.b, p: +p2.value };
+      if (label.value || d.text !== undefined) d.text = label.value;
+    })));
+    bar.append(box);
+  }
 
   function updateCanvasInteractivity() {
     const needDraw = picking || (tool !== 'cursor' && tool !== 'dot');
     panes.forEach((p) => {
       p.cv.classList.toggle('interactive', Boolean(needDraw && !p.tvMode));
+      p.cv.style.touchAction = needDraw ? 'none' : '';
+      if (picking && hoverX == null) hoverX = p.cv.clientWidth * 0.6;
     });
   }
 
@@ -550,6 +613,7 @@
   function bindOverlay(p) {
     let drawing = false;
     let freehand = false;
+    let cutDrag = false;
     const xy = (e) => { const r = p.cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
 
     p.cv.addEventListener('pointerdown', (e) => {
@@ -560,9 +624,9 @@
 
       // Replay starting-candle cut OR Cut Again!
       if (picking) {
-        const tCut = m.T(q.x);
-        if (cutAgainMode && rp) applyNewCut(p, tCut);
-        else startReplay(p, tCut);
+        hoverX = q.x; cutDrag = true;
+        p.cv.setPointerCapture(e.pointerId);
+        renderOverlay(p);
         return;
       }
 
@@ -571,7 +635,7 @@
         if (S.lockDraw) return say('Drawings are locked');
         const list = S.draw[dk(p)] || [];
         const hit = window.FXWTools.hitTest(list, m, q.x, q.y);
-        if (hit >= 0) {
+        if (hit >= 0 && !list[hit].locked) {
           pushUndo(dk(p));
           list.splice(hit, 1);
           save(); renderAllOverlays();
@@ -609,11 +673,22 @@
       renderOverlay(p);
     });
 
+    p.cv.addEventListener('pointerup', (e) => {
+      if (!cutDrag) return;
+      cutDrag = false;
+      const m = getMapper(p); if (!picking || !m) return;
+      const t = m.T(Math.max(0, Math.min(m.pw, xy(e).x)));
+      if (cutAgainMode && rp) applyNewCut(p, t);
+      else startReplay(p, t);
+    });
+    p.cv.addEventListener('pointercancel', () => (cutDrag = false));
+
     const finish = () => {
       if (!drawing || !p.temp) return;
       drawing = false;
       pushUndo(dk(p));
       (S.draw[dk(p)] = S.draw[dk(p)] || []).push(p.temp);
+      sel = { p, d: p.temp };
       p.temp = null;
       save();
       if (!S.stayDraw) tool = 'cursor';
@@ -662,6 +737,7 @@
       e.stopPropagation(); e.preventDefault();
       setActive(panes.indexOf(p));
       pushUndo(dk(p));
+      if (d.locked) return void undoStack.pop();
       drag = { q, end, orig: JSON.parse(JSON.stringify(d)) };
       lockChart(true);
       addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
@@ -678,6 +754,7 @@
   function deleteSelected() {
     const list = sel && S.draw[dk(sel.p)];
     const i = list ? list.indexOf(sel.d) : -1;
+    if (i >= 0 && list[i].locked) return say('Unlock the drawing first');
     if (i < 0 || S.lockDraw) return say('Tap a drawing first (cursor tool)');
     pushUndo(dk(sel.p)); list.splice(i, 1); sel = null; save(); renderAllOverlays();
   }
@@ -873,7 +950,9 @@
       b.textContent = txt; if (cls) b.className = cls; b.onclick = fn; return b;
     };
 
+    if (barMin) return bar.append(mk('◀', () => jumpBars(-1)), mk(rp.timer ? '⏸' : '▶', togglePlayReplay), mk('▶|', nextBar), mk('▲ Replay', () => { barMin = false; updateReplayBar(); }));
     bar.append(
+      mk('▼ Min', () => { barMin = true; updateReplayBar(); }),
       tag,
       mk('✂ Cut', enterCutAgain, 'warn-btn'),
       mk('-50', () => jumpBars(-50)),
@@ -911,7 +990,8 @@
     const step = TF[p.cfg.tf][1];
     rp = { pane: p, now: cutTime + step, firstCut: cutTime, ms: 1000, speedLabel: '1x', timer: null };
     updateCanvasInteractivity();
-    panes.forEach((q) => applySeriesData(q));
+    const view = p.chart.timeScale().getVisibleLogicalRange();
+    panes.forEach((q) => applySeriesData(q, q === p ? view : null));
     panes.filter((q) => q !== p).forEach(async (q) => {
       for (let i = 0; i < 15 && rp && !q.done && q.bars.length && q.bars[0].t > cutTime; i++) await loadOlder(q);
     });
@@ -937,9 +1017,10 @@
     const step = TF[p.cfg.tf][1];
     rp.now = newCutTime + step;
     rp.firstCut = newCutTime;
+    const view = p.chart.timeScale().getVisibleLogicalRange();
     acct.pos = acct.pos.filter((pos) => (pos.barT || 0) <= newCutTime);
     updateCanvasInteractivity();
-    panes.forEach((q) => applySeriesData(q));
+    panes.forEach((q) => applySeriesData(q, q === p ? view : null));
     updateReplayBar();
     say('Re-cut historical replay bar');
   }
@@ -1122,6 +1203,8 @@
   function openPanel(name) {
     const P = $('panel');
     P.style.display = 'block';
+    if (P.dataset.n !== name) panelMin = false;
+    P.classList.toggle('min', panelMin);
     P.dataset.n = name;
     P.innerHTML = '';
 
@@ -1137,8 +1220,11 @@
     head.innerHTML = `<span class="panel-title">${titleMap[name] || name}</span>`;
     const closeBtn = document.createElement('button');
     closeBtn.textContent = '✕ Close';
-    closeBtn.onclick = () => (P.style.display = 'none');
-    head.append(closeBtn);
+    closeBtn.onclick = () => { panelMin = false; P.style.display = 'none'; };
+    const minBtn = document.createElement('button');
+    minBtn.textContent = panelMin ? '▲ Expand' : '▼ Minimize';
+    minBtn.onclick = () => { panelMin = !panelMin; openPanel(name); };
+    head.append(minBtn, closeBtn);
     P.append(head);
 
     const row = (...els) => { const d = document.createElement('div'); d.className = 'row'; d.append(...els); P.append(d); return d; };
