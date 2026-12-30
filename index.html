@@ -702,17 +702,24 @@
       timer = setTimeout(async () => {
         if (id !== run) return;
         try {
-          const d = await fetchCandles(2);
+          const d = (await fetchCandles(2)).slice().sort((a, b) => Number(a.time) - Number(b.time));
           if (id !== run) return;
           d.forEach((c) => {
+            const last = liveBars[liveBars.length - 1];
+            // Deriv can return the previous candle alongside the current one.
+            // Lightweight Charts only accepts updates at or after its latest time.
+            if (last && Number(c.time) < Number(last.time)) return;
             series.update(c);
-            const idx = liveBars.findIndex((b) => b.time === c.time);
-            if (idx >= 0) liveBars[idx] = c;
+            if (last && c.time === last.time) liveBars[liveBars.length - 1] = c;
             else liveBars.push(c);
           });
           drawLiveDrawings();
           setStatus(cur[0] + ' updated ' + new Date().toLocaleTimeString(), 'ok');
-        } catch (e) { setStatus('Retrying... ' + e.message, 'err'); }
+        } catch (e) {
+          // Keep transient feed/library diagnostics out of the user-facing status line.
+          // Polling continues automatically on the next interval.
+          if (id === run) setStatus(cur[0] + ' · reconnecting…', '');
+        }
         pollLive(id);
       }, 3000);
     }

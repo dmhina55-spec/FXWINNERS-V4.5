@@ -1,6 +1,6 @@
 /* ==========================================================================
    FXWINNERS — DATE Academy Motion Graphics Engine (Upgraded)
-   - EXACTLY 15 candle bars EACH SIDE of every structural break
+   - EXACTLY 30 candle bars EACH SIDE of every structural break
    - Crisp horizontal structural break lines on CHOCH, BOS1, BOS2, BOS3,
      SHIFT, 1st cBOS, and POC BREAK
    - Endless smooth auto-loop cycling BUY Setup <-> SELL Setup automatically
@@ -9,7 +9,7 @@
    ========================================================================== */
 
 (function () {
-  const SIDE_BARS = 15; // Required: 15 candle bars each side of every break!
+  const SIDE_BARS = 30; // Required: 30 candle bars each side of every break!
 
   // Deterministic pseudo-random helper so candle shapes look realistic & repeatable
   function makeRng(seed) {
@@ -52,7 +52,7 @@
 
   /**
    * Build a full DATE teaching sequence where every structural break
-   * has AT LEAST 15 candle bars BEFORE and 15 candle bars AFTER the break.
+   * has AT LEAST 30 candle bars BEFORE and 30 candle bars AFTER the break.
    * Key break tags: choch, bos1, bos2, (bos3), shift, cbos, brk
    */
   function buildSequence(scen, isBear) {
@@ -61,7 +61,7 @@
     let cur = 62;
 
     // 1. Lead-in downtrend establishing the prior LH (15 bars before LH0)
-    cur = buildLeg(k, cur, 53, 8, 2.2, rng);
+    cur = buildLeg(k, cur, 53, 9, 2.2, rng);
     cur = buildLeg(k, cur, 56, 7, 2.0, rng, { t: 'lh0' });
     const lh0Price = k[k.length - 1].h = 58.2;
 
@@ -200,8 +200,8 @@
     const lv = (r) => a2 + (a1 - a2) * r;
     const up = !isBear;
 
-    // Every single structural break line spans from the exact pivot candle to the break candle
-    // (15 candle bars apart each side!)
+    // Every structural break line spans from its exact pivot candle to the break candle.
+    // The separate spacing bracket marks 30 candles before and after the break candle.
     const breaks = [
       {
         label: 'CHOCH',
@@ -284,8 +284,8 @@
     const i = S.i;
 
     const list = [
-      [0, 0, 'Scan the structure (15-bar spacing)', 'Before clicking anything, read the structural story with clean 15-candle spacing on each side of every break.', `Market is moving ${opp}. Wait for a decisive candle close through the last ${up ? 'lower high' : 'higher low'}.`],
-      [i.chochBrk, 0, 'CHOCH Break Line', 'The market just changed its character. First date only — do not propose yet!', `Candle closes ${w} through the prior ${up ? 'LH' : 'HL'}. Protected Point A is anchored at the extreme ${up ? 'low' : 'high'}. (15 bars each side of the break)`],
+      [0, 0, 'Scan the structure (30-bar spacing)', 'Before clicking anything, read the structural story with clean 30-candle spacing on each side of every break.', `Market is moving ${opp}. Wait for a decisive candle close through the last ${up ? 'lower high' : 'higher low'}.`],
+      [i.chochBrk, 0, 'CHOCH Break Line', 'The market just changed its character. First date only — do not propose yet!', `Candle closes ${w} through the prior ${up ? 'LH' : 'HL'}. Protected Point A is anchored at the extreme ${up ? 'low' : 'high'}. (30 bars each side of the break)`],
       [i.bos1Brk, 0, '1st BOS Break Line', 'One break is a rumor. Two breaks confirm the trend.', 'CHOCH + 1st BOS alone is an INCOMPLETE sequence. Wait for the 2nd BOS.'],
       [i.bos2Brk, 0, '2nd BOS: Direction Established', 'Now direction is officially locked. You may exhale.', 'CHOCH + 1st BOS + 2nd BOS in the same direction = COMPLETE sequence. Point A must never be violated by wick or body.'],
     ];
@@ -321,12 +321,13 @@
     const { k, i, lv, breaks, sideBars } = S;
     const up = !S.bear;
 
-    // Camera viewport: either full chart OR smooth follow-action window showing >=15 bars each side
+    // Camera viewport: either full chart OR smooth follow-action window showing >=30 bars each side
     let vStart = 0, vEnd = k.length - 1;
     if (followCam) {
-      const span = 52; // ~26 bars each side of active candle
-      vEnd = Math.max(span, Math.min(k.length - 1, n + 15));
-      vStart = Math.max(0, vEnd - span);
+      const focusBreak = [...breaks].reverse().find((b) => b.to <= n);
+      const focusIndex = focusBreak && n <= focusBreak.to + SIDE_BARS ? focusBreak.to : n;
+      vEnd = Math.min(k.length - 1, focusIndex + SIDE_BARS);
+      vStart = Math.max(0, focusIndex - SIDE_BARS);
     }
     const count = Math.max(1, vEnd - vStart + 1);
     const padL = 12, padR = 62, padT = 32, padB = 28;
@@ -358,7 +359,7 @@
       g.beginPath(); g.moveTo(padL, gy); g.lineTo(W - padR, gy); g.stroke();
     }
 
-    // Mode watermark & 15-bar indicator pill
+    // Mode watermark & 30-bar indicator pill
     g.font = '700 11px "JetBrains Mono", monospace';
     g.fillStyle = up ? 'rgba(34, 211, 166, 0.92)' : 'rgba(255, 84, 80, 0.92)';
     g.textAlign = 'left';
@@ -477,7 +478,7 @@
       g.restore();
     });
 
-    // Draw 15-bar spacing bracket around the most recent structural break
+    // Draw 30-bar spacing bracket around the most recent structural break
     if (latestBreak) {
       const b = latestBreak;
       const leftIdx = Math.max(0, b.to - sideBars);
@@ -679,7 +680,7 @@
     // Populate Rulebook
     if ($('rules')) {
       $('rules').innerHTML = [
-        ['Direction', 'CHOCH + 1st BOS = incomplete. CHOCH + 1st + 2nd BOS = complete. Every break is displayed with horizontal break lines and 15 candle bars on each side. Invalid only when Point A is broken by wick or candle.'],
+        ['Direction', 'CHOCH + 1st BOS = incomplete. CHOCH + 1st + 2nd BOS = complete. Every break is displayed with horizontal break lines and 30 candle bars on each side. Invalid only when Point A is broken by wick or candle.'],
         ['Long-term direction', 'The Point A that survives while others break defines the prevalent direction. An opposite CHOCH or full opposite sequence does not cancel it.'],
         ['Correction (SHIFT)', 'Opposite sequence beginning with SHIFT through Point B while Point A holds. POC: buy = 1st cBOS LH, sell = 1st cBOS HL.'],
         ['Tradeable area', 'Candle close beyond the POC wick locks Anchor 1 (POC close) and Anchor 2 (extreme close). Fib levels: 0, 0.25, 0.50, 0.75, 1.00; first TP 1.47. Anchors never move.'],
