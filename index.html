@@ -639,9 +639,16 @@
       });
       setStatus(cur[2] ? 'Embedded TradingView widget (switch to Deriv data for saved drawings).' : 'DXY comes from Capital.com feed.', '');
     }
+    function reloadTVForTheme() {
+      // The legacy iframe widget does not expose the Advanced Charts changeTheme API.
+      // Rebuild only the widget container; the app-level symbol and timeframe remain selected.
+      $('chart').innerHTML = '';
+      tvWidget = null;
+      loadTV();
+    }
     window.addEventListener('fxw-theme-change', (event) => {
       const light = event.detail?.theme === 'light';
-      if (tvWidget && typeof tvWidget.changeTheme === 'function') tvWidget.changeTheme(light ? 'light' : 'dark');
+      if (tvWidget && $('source').value === 'tv') reloadTVForTheme();
       if (lw) {
         const bg = light ? '#ffffff' : '#000000';
         const text = light ? '#24364b' : '#CFEFFF';
