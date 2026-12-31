@@ -118,10 +118,10 @@
       ? { bg: '#ffffff', text: '#24364b', grid: 'rgba(51, 78, 108, 0.10)', border: '#cbd5e1' }
       : { bg: '#000000', text: '#CFEFFF', grid: 'rgba(0, 191, 255, 0.10)', border: 'rgba(0, 191, 255, 0.35)' };
   }
-  function applyTheme(mode, announce = true) {
+  function applyTheme(mode, announce = true, persist = true) {
     themeMode = mode === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.theme = themeMode;
-    store.set('fxw_theme', themeMode);
+    if (persist) store.set('fxw_theme', themeMode);
     const pal = themePalette();
     panes.forEach((p) => {
       if (p.chart) p.chart.applyOptions({
@@ -138,10 +138,10 @@
   }
 
   window.addEventListener('storage', (event) => {
-    if (event.key === 'fxw_theme' && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue, false);
+    if (event.key === 'fxw_theme' && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue, false, false);
   });
   window.addEventListener('fxw-theme-change', (event) => {
-    if (event.detail?.theme) applyTheme(event.detail.theme, false);
+    if (event.detail?.theme) applyTheme(event.detail.theme, false, false);
   });
 
   function save() {
