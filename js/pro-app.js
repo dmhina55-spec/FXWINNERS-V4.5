@@ -81,6 +81,7 @@
   };
 
   let S = Object.assign({}, DEF, json('fxw_auto', {}));
+  let themeMode = store.get('fxw_theme') === 'light' ? 'light' : 'dark';
   // Clean obsolete properties if carried over from v2.0
   delete S.script;
   delete S.pineBars;
@@ -112,6 +113,37 @@
   let panelMin = false, barMin = false;
   let sel = null, wsTimer = null, syncing = false;
   const say = (t) => { const el = $('msg'); if (el) el.textContent = t; };
+  function themePalette(mode = themeMode) {
+    return mode === 'light'
+      ? { bg: '#ffffff', text: '#24364b', grid: 'rgba(51, 78, 108, 0.10)', border: '#cbd5e1' }
+      : { bg: '#000000', text: '#CFEFFF', grid: 'rgba(0, 191, 255, 0.10)', border: 'rgba(0, 191, 255, 0.35)' };
+  }
+  function applyTheme(mode, announce = true, persist = true) {
+    themeMode = mode === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = themeMode;
+    if (persist) store.set('fxw_theme', themeMode);
+    const pal = themePalette();
+    panes.forEach((p) => {
+      if (p.chart) p.chart.applyOptions({
+        layout: { background: { color: pal.bg }, textColor: pal.text },
+        grid: {
+          vertLines: { color: S.candleSettings.gridVisible ? pal.grid : 'transparent' },
+          horzLines: { color: S.candleSettings.gridVisible ? pal.grid : 'transparent' },
+        },
+        rightPriceScale: { borderColor: pal.border },
+        timeScale: { borderColor: pal.border },
+      });
+    });
+    if (announce) say(themeMode === 'light' ? 'Light theme enabled' : 'Dark theme enabled');
+  }
+
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'fxw_theme' && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue, false, false);
+  });
+  window.addEventListener('fxw-theme-change', (event) => {
+    if (event.detail?.theme) applyTheme(event.detail.theme, false, false);
+  });
+
   function save() {
     ensureDrawingIds();
     if (!store.set('fxw_auto', JSON.stringify(S)) || !store.set('fxw_paper', JSON.stringify(acct))) {
@@ -213,24 +245,24 @@
     p.chart = LightweightCharts.createChart(p.host, {
       autoSize: true,
       layout: {
-        background: { color: '#000000' },
-        textColor: '#CFEFFF',
+        background: { color: themePalette().bg },
+        textColor: themePalette().text,
         fontFamily: '"JetBrains Mono", monospace',
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: cs.gridVisible ? 'rgba(0, 191, 255, 0.10)' : 'transparent' },
-        horzLines: { color: cs.gridVisible ? 'rgba(0, 191, 255, 0.10)' : 'transparent' },
+        vertLines: { color: cs.gridVisible ? themePalette().grid : 'transparent' },
+        horzLines: { color: cs.gridVisible ? themePalette().grid : 'transparent' },
       },
       rightPriceScale: {
-        borderColor: 'rgba(0, 191, 255, 0.35)',
+        borderColor: themePalette().border,
         scaleMargins: { top: 0.12, bottom: 0.14 },
       },
       crosshair: { mode: 0 },
       timeScale: {
         timeVisible: true,
         secondsVisible: false,
-        borderColor: 'rgba(0, 191, 255, 0.35)',
+        borderColor: themePalette().border,
         rightOffset: 8,
       },
     });
@@ -1470,6 +1502,8 @@
       ind: 'Indicators & CSV Import',
       layouts: 'Saved Chart Layouts (IndexedDB) & Multi-Chart Grid',
       sessions: 'Saved Candle Sessions',
+      settings: 'Appearance Settings',
+      chartsettings: 'Chart Settings',
       replay: 'Bar Replay & Paper Money Backtest Tracker',
     };
     head.innerHTML = `<span class="panel-title">${titleMap[name] || name}</span>`;
@@ -1486,6 +1520,59 @@
     const btn = (t, f, cls) => { const b = document.createElement('button'); b.textContent = t; b.onclick = f; if (cls) b.className = cls; return b; };
     const num = (v, ph) => { const i = document.createElement('input'); i.type = 'number'; i.step = 'any'; i.value = v; i.placeholder = ph || ''; return i; };
     const txt = (t, cls) => { const s = document.createElement('span'); s.textContent = t; if (cls) s.className = cls; return s; };
+
+    /* --- APPEARANCE SETTINGS --- */
+    if (name === 'settings') {
+      row(txt('Choose the interface appearance. Your choice is saved on this device.'));
+      row(
+        btn((themeMode === 'dark' ? '✓ ' : '') + 'Dark Theme', () => { applyTheme('dark'); openPanel('settings'); }, themeMode === 'dark' ? 'on' : ''),
+        btn((themeMode === 'light' ? '✓ ' : '') + 'Light Theme', () => { applyTheme('light'); openPanel('settings'); }, themeMode === 'light' ? 'on' : '')
+      );
+      row(txt('Theme changes affect the terminal interface and chart canvas. Drawings, chart data and saved layouts are preserved.'));
+    }
+
+    /* --- CHART SETTINGS --- */
+    if (name === 'chartsettings') {
+      const cs = S.candleSettings;
+      const colorInput = (value, label) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'chart-setting-field';
+        wrap.append(txt(label));
+        const input = document.createElement('input');
+        input.type = 'color';
+        input.value = value;
+        wrap.append(input);
+        return { wrap, input };
+      };
+      const up = colorInput(cs.upColor || '#22d3a6', 'Bullish candle');
+      const down = colorInput(cs.downColor || '#ff5450', 'Bearish candle');
+      const applyChartColors = () => {
+        cs.upColor = up.input.value;
+        cs.downColor = down.input.value;
+        panes.forEach((p) => {
+          if (!p.chart || !p.series) return;
+          p.series.applyOptions({
+            upColor: cs.upColor, wickUpColor: cs.upColor,
+            downColor: cs.downColor, wickDownColor: cs.downColor,
+          });
+        });
+        save();
+      };
+      up.input.onchange = applyChartColors;
+      down.input.onchange = applyChartColors;
+      row(up.wrap, down.wrap);
+      const gridToggle = btn(cs.gridVisible ? '✓ Grid Lines On' : 'Grid Lines Off', () => {
+        cs.gridVisible = !cs.gridVisible;
+        const pal = themePalette();
+        panes.forEach((p) => p.chart?.applyOptions({ grid: {
+          vertLines: { color: cs.gridVisible ? pal.grid : 'transparent' },
+          horzLines: { color: cs.gridVisible ? pal.grid : 'transparent' },
+        }}));
+        save(); openPanel('chartsettings');
+      }, cs.gridVisible ? 'on' : '');
+      row(gridToggle);
+      row(txt('Theme changes automatically set the chart canvas to white in Light Theme and dark in Dark Theme. Candle colours and grid preference are saved separately.'));
+    }
 
     /* --- ALL TRADINGVIEW TOOLS --- */
     if (name === 'toolp') {
@@ -1546,8 +1633,8 @@
           if (active().chart) {
             active().chart.applyOptions({
               grid: {
-                vertLines: { color: S.candleSettings.gridVisible ? 'rgba(0,191,255,0.10)' : 'transparent' },
-                horzLines: { color: S.candleSettings.gridVisible ? 'rgba(0,191,255,0.10)' : 'transparent' },
+                vertLines: { color: S.candleSettings.gridVisible ? themePalette().grid : 'transparent' },
+                horzLines: { color: S.candleSettings.gridVisible ? themePalette().grid : 'transparent' },
               },
             });
           }
@@ -1874,6 +1961,7 @@
   window.addEventListener('resize', shape);
   document.addEventListener('fullscreenchange', () => setTimeout(shape, 100));
 
+  applyTheme(themeMode, false);
   renderDock();
   renderFavBar();
   const lastWs = S.wsId;
