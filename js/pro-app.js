@@ -77,8 +77,6 @@
       wickUpColor: '#22d3a6',
       wickDownColor: '#ff5450',
       gridVisible: true,
-      upColor: '#22d3a6',
-      downColor: '#ff5450',
     },
   };
 
@@ -1541,7 +1539,6 @@
       };
       const up = colorInput(cs.upColor || '#22d3a6', 'Bullish candle');
       const down = colorInput(cs.downColor || '#ff5450', 'Bearish candle');
-      const bg = colorInput(themePalette().bg, 'Chart background (resets to theme default when theme changes)');
       const applyChartColors = () => {
         cs.upColor = up.input.value;
         cs.downColor = down.input.value;
