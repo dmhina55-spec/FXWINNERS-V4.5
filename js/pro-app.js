@@ -1626,8 +1626,8 @@
           if (active().chart) {
             active().chart.applyOptions({
               grid: {
-                vertLines: { color: S.candleSettings.gridVisible ? 'rgba(0,191,255,0.10)' : 'transparent' },
-                horzLines: { color: S.candleSettings.gridVisible ? 'rgba(0,191,255,0.10)' : 'transparent' },
+                vertLines: { color: S.candleSettings.gridVisible ? themePalette().grid : 'transparent' },
+                horzLines: { color: S.candleSettings.gridVisible ? themePalette().grid : 'transparent' },
               },
             });
           }
