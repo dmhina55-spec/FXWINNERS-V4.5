@@ -14,6 +14,31 @@
 </head>
 <body>
   <div class="scroll-laser" aria-hidden="true"></div>
+  <script>
+    (function () {
+      const key = 'fxw_theme';
+      const root = document.documentElement;
+      const saved = localStorage.getItem(key) === 'light' ? 'light' : 'dark';
+      root.dataset.theme = saved;
+      function setTheme(mode, persist = true) {
+        const next = mode === 'light' ? 'light' : 'dark';
+        root.dataset.theme = next;
+        if (persist) localStorage.setItem(key, next);
+        const control = document.getElementById('global-theme');
+        if (control) control.value = next;
+        window.dispatchEvent(new CustomEvent('fxw-theme-change', { detail: { theme: next } }));
+      }
+      document.addEventListener('DOMContentLoaded', function () {
+        const control = document.getElementById('global-theme');
+        if (!control) return;
+        control.value = root.dataset.theme;
+        control.addEventListener('change', function () { setTheme(control.value); });
+      });
+      window.addEventListener('storage', function (event) {
+        if (event.key === key) setTheme(event.newValue, false);
+      });
+    })();
+  </script>
 
   <!-- ==================== GLOBAL HEADER WITH 3D FXWINNERS LOGO ==================== -->
   <header class="site-header">
@@ -34,6 +59,11 @@
       <button class="nav" data-p="setup" onclick="showPage('setup', 'setup')">Data &amp; Cloud</button>
       <span class="cloud-chip" id="hdr-cloud"><span class="dot"></span><span id="hdr-cloud-txt">Local Mode</span></span>
       <a class="btn btn-cta-pro" href="pro.html">Pro Chart →</a>
+      <label class="theme-control" aria-label="Website appearance">Theme
+        <select id="global-theme" class="theme-select" aria-label="Website theme">
+          <option value="dark">Dark</option><option value="light">Light</option>
+        </select>
+      </label>
     </nav>
   </header>
 
@@ -581,17 +611,19 @@
       }
       loadAPI(run, pendingRange);
     }
+    let tvWidget = null;
     function loadTV() {
       if (!window.TradingView) return setStatus('TradingView script did not load.', 'err');
       const d = document.createElement('div'); d.id = 'tvbox'; d.style.height = '100%'; $('chart').append(d);
-      new TradingView.widget({
+      const lightTheme = document.documentElement.dataset.theme === 'light';
+      tvWidget = new TradingView.widget({
         container_id: 'tvbox',
         autosize: true,
         symbol: cur[1],
         interval: TVTF[$('tf').value],
         timezone: 'Africa/Dar_es_Salaam',
-        theme: 'dark',
-        toolbar_bg: '#000000',
+        theme: lightTheme ? 'light' : 'dark',
+        toolbar_bg: lightTheme ? '#ffffff' : '#000000',
         style: '1',
         locale: 'en',
         hide_side_toolbar: false,
@@ -599,14 +631,37 @@
         withdateranges: true,
         save_image: true,
         overrides: {
-          'paneProperties.background': '#000000',
+          'paneProperties.background': lightTheme ? '#ffffff' : '#000000',
           'paneProperties.backgroundType': 'solid',
-          'paneProperties.vertGridProperties.color': 'rgba(0,191,255,0.08)',
-          'paneProperties.horzGridProperties.color': 'rgba(0,191,255,0.08)',
+          'paneProperties.vertGridProperties.color': lightTheme ? 'rgba(51,78,108,0.12)' : 'rgba(0,191,255,0.08)',
+          'paneProperties.horzGridProperties.color': lightTheme ? 'rgba(51,78,108,0.12)' : 'rgba(0,191,255,0.08)',
         },
       });
       setStatus(cur[2] ? 'Embedded TradingView widget (switch to Deriv data for saved drawings).' : 'DXY comes from Capital.com feed.', '');
     }
+    function reloadTVForTheme() {
+      // The legacy iframe widget does not expose the Advanced Charts changeTheme API.
+      // Rebuild only the widget container; the app-level symbol and timeframe remain selected.
+      $('chart').innerHTML = '';
+      tvWidget = null;
+      loadTV();
+    }
+    window.addEventListener('fxw-theme-change', (event) => {
+      const light = event.detail?.theme === 'light';
+      if (tvWidget && $('source').value === 'tv') reloadTVForTheme();
+      if (lw) {
+        const bg = light ? '#ffffff' : '#000000';
+        const text = light ? '#24364b' : '#CFEFFF';
+        const grid = light ? 'rgba(51,78,108,0.12)' : 'rgba(0,191,255,0.10)';
+        const border = light ? '#cbd5e1' : 'rgba(0,191,255,0.35)';
+        lw.applyOptions({
+          layout: { background: { color: bg }, textColor: text },
+          grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+          rightPriceScale: { borderColor: border },
+          timeScale: { borderColor: border },
+        });
+      }
+    });
     async function fetchCandles(count) {
       const bars = await window.FXWDeriv.bars(cur[0], $('tf').value, null, count);
       return bars.map((b) => ({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c }));
@@ -619,13 +674,18 @@
         const data = await fetchCandles(1000);
         if (id !== run) return;
         liveBars = data;
+        const lightTheme = document.documentElement.dataset.theme === 'light';
+        const chartBg = lightTheme ? '#ffffff' : '#000000';
+        const chartText = lightTheme ? '#24364b' : '#CFEFFF';
+        const chartGrid = lightTheme ? 'rgba(51,78,108,0.12)' : 'rgba(0,191,255,0.10)';
+        const chartBorder = lightTheme ? '#cbd5e1' : 'rgba(0,191,255,0.35)';
         lw = LightweightCharts.createChart($('chart'), {
           autoSize: true,
-          layout: { background: { color: '#000000' }, textColor: '#CFEFFF' },
-          grid: { vertLines: { color: 'rgba(0,191,255,0.10)' }, horzLines: { color: 'rgba(0,191,255,0.10)' } },
-          rightPriceScale: { borderColor: 'rgba(0,191,255,0.35)' },
+          layout: { background: { color: chartBg }, textColor: chartText },
+          grid: { vertLines: { color: chartGrid }, horzLines: { color: chartGrid } },
+          rightPriceScale: { borderColor: chartBorder },
           crosshair: { mode: 0 },
-          timeScale: { timeVisible: true, secondsVisible: false, borderColor: 'rgba(0,191,255,0.35)' },
+          timeScale: { timeVisible: true, secondsVisible: false, borderColor: chartBorder },
         });
         series = lw.addCandlestickSeries({
           upColor: '#22d3a6',
