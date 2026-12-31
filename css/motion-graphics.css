@@ -415,3 +415,21 @@
     transition: none !important;
   }
 }
+
+/* ---------------- Fix: show Drawing Tools & Bar Replay graphics uncropped ---------------- */
+#tools .tour-preview-image,
+#replay .tour-preview-image {
+  aspect-ratio: 16 / 9 !important;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  align-self: center;
+}
+
+#tools .tour-preview-image img,
+#replay .tour-preview-image img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain !important;
+  transform: none !important;
+}
