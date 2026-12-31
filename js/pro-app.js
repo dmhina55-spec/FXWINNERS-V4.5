@@ -137,6 +137,13 @@
     if (announce) say(themeMode === 'light' ? 'Light theme enabled' : 'Dark theme enabled');
   }
 
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'fxw_theme' && (event.newValue === 'light' || event.newValue === 'dark')) applyTheme(event.newValue, false);
+  });
+  window.addEventListener('fxw-theme-change', (event) => {
+    if (event.detail?.theme) applyTheme(event.detail.theme, false);
+  });
+
   function save() {
     ensureDrawingIds();
     if (!store.set('fxw_auto', JSON.stringify(S)) || !store.set('fxw_paper', JSON.stringify(acct))) {
