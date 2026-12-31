@@ -581,6 +581,23 @@ p {
   gap: 12px;
 }
 
+.tour-preview-image {
+  padding: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: block;
+  background: transparent;
+}
+
+.tour-preview-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+  border-radius: var(--r-lg);
+}
+
 .mini-toolbar {
   display: flex;
   flex-wrap: wrap;
