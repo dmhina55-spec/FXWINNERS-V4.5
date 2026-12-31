@@ -39,7 +39,7 @@ main{flex:1;display:flex;min-height:0}
   <div id="chart"></div>
 </main>
 <script>
-(function(){const k='fxw_theme',r=document.documentElement;function apply(v){const t=v==='light'?'light':'dark';r.dataset.theme=t;const s=document.getElementById('global-theme');if(s)s.value=t;}apply(localStorage.getItem(k));document.addEventListener('DOMContentLoaded',()=>{const s=document.getElementById('global-theme');if(s){s.value=r.dataset.theme;s.addEventListener('change',()=>{localStorage.setItem(k,s.value);apply(s.value);});}});window.addEventListener('storage',e=>{if(e.key===k)apply(e.newValue);});})();
+(function(){const k='fxw_theme',r=document.documentElement;function apply(v){const t=v==='light'?'light':'dark';r.dataset.theme=t;const s=document.getElementById('global-theme');if(s)s.value=t;window.dispatchEvent(new CustomEvent('fxw-theme-change',{detail:{theme:t}}));}apply(localStorage.getItem(k));document.addEventListener('DOMContentLoaded',()=>{const s=document.getElementById('global-theme');if(s){s.value=r.dataset.theme;s.addEventListener('change',()=>{localStorage.setItem(k,s.value);apply(s.value);});}});window.addEventListener('storage',e=>{if(e.key===k)apply(e.newValue);});})();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/klinecharts@10.0.3/dist/umd/klinecharts.min.js"></script>
 <script src="js/feed-config.js"></script>
