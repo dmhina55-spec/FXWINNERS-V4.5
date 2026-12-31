@@ -846,3 +846,64 @@ select option {
     height: 30px;
   }
 }
+
+
+/* ---------------- Accessible Light Theme ---------------- */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --p-bg: #f4f7fb;
+  --p-bar: #ffffff;
+  --p-panel: #ffffff;
+  --p-elev: #edf2f7;
+  --p-line: rgba(39, 76, 110, .22);
+  --p-line-hi: rgba(37, 99, 235, .55);
+  --p-txt: #172638;
+  --p-sub: #24364b;
+  --p-mut: #60758b;
+  --p-neon: #2563eb;
+  --p-neon-hi: #3b82f6;
+}
+:root[data-theme="light"] html,
+:root[data-theme="light"] body,
+:root[data-theme="light"] #app { background: var(--p-bg); color: var(--p-sub); }
+:root[data-theme="light"] .topbar,
+:root[data-theme="light"] #panel,
+:root[data-theme="light"] #replay-bar,
+:root[data-theme="light"] #fav-bar,
+:root[data-theme="light"] .dock-flyout {
+  background: #ffffff;
+  color: var(--p-sub);
+  box-shadow: 0 8px 28px rgba(20, 40, 60, .12);
+}
+:root[data-theme="light"] .brand-link,
+:root[data-theme="light"] .home-btn-top { background: #f8fbff; color: #1d4ed8; text-shadow: none; }
+:root[data-theme="light"] #dock { background: linear-gradient(180deg,#f8fbff 0%,#eaf1f8 100%); box-shadow: 3px 0 12px rgba(20,40,60,.08); }
+:root[data-theme="light"] #grid-wrap,
+:root[data-theme="light"] .pane,
+:root[data-theme="light"] .eq-canvas-wrap { background: #ffffff; }
+:root[data-theme="light"] #grid { background: #d8e2ed; }
+:root[data-theme="light"] .pane-banner,
+:root[data-theme="light"] .pane-ohlc { background: rgba(255,255,255,.94); color: #203247; border-color: #cbd5e1; }
+:root[data-theme="light"] .tool-item,
+:root[data-theme="light"] .layout-row,
+:root[data-theme="light"] .kpi-box { background: #f8fafc; color: #24364b; }
+:root[data-theme="light"] .bt-table th { background: #eaf0f6; color: #1d4ed8; }
+:root[data-theme="light"] button,
+:root[data-theme="light"] select,
+:root[data-theme="light"] input,
+:root[data-theme="light"] textarea,
+:root[data-theme="light"] a.btn { color: var(--p-sub); background: var(--p-elev); }
+:root[data-theme="light"] button:hover { color: #1d4ed8; background: #e2ecfa; box-shadow: none; }
+:root[data-theme="light"] button.on { color: #ffffff; background: #2563eb; }
+:root[data-theme="light"] select option { background: #ffffff; color: #24364b; }
+:root[data-theme="light"] .dock-btn:hover,
+:root[data-theme="light"] .fav-icon-btn:hover { color: #1d4ed8; background: #e6effb; }
+:root[data-theme="light"] .dock-btn.on,
+:root[data-theme="light"] .fav-icon-btn.on { color: #ffffff; background: #2563eb; }
+:root[data-theme="light"] .tool-item.active { background: #e5efff; }
+:root[data-theme="light"] .tool-item .pick-btn { color: #24364b; }
+:root[data-theme="light"] .side-long { color: #087f5b; }
+:root[data-theme="light"] .side-short { color: #c62828; }
+:root[data-theme="light"] .rrr-badge { color: #875600; background: #fff6db; }
+:root[data-theme="light"] #msg { color: #1d4ed8; }
+:root[data-theme="light"] .pane.on { box-shadow: inset 0 0 0 1px #2563eb; }
