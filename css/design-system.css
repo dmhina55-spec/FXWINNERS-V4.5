@@ -584,17 +584,22 @@ p {
 .tour-preview-image {
   padding: 0;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
-  display: block;
-  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
 }
 
 .tour-preview-image img {
   display: block;
   width: 100%;
+  max-width: 100%;
   height: auto;
-  aspect-ratio: 3 / 2;
-  object-fit: cover;
+  aspect-ratio: auto;
+  object-fit: contain;
+  object-position: center;
   border-radius: var(--r-lg);
 }
 
