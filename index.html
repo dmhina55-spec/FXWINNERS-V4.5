@@ -20,10 +20,10 @@
       const root = document.documentElement;
       const saved = localStorage.getItem(key) === 'light' ? 'light' : 'dark';
       root.dataset.theme = saved;
-      function setTheme(mode) {
+      function setTheme(mode, persist = true) {
         const next = mode === 'light' ? 'light' : 'dark';
         root.dataset.theme = next;
-        localStorage.setItem(key, next);
+        if (persist) localStorage.setItem(key, next);
         const control = document.getElementById('global-theme');
         if (control) control.value = next;
         window.dispatchEvent(new CustomEvent('fxw-theme-change', { detail: { theme: next } }));
@@ -35,7 +35,7 @@
         control.addEventListener('change', function () { setTheme(control.value); });
       });
       window.addEventListener('storage', function (event) {
-        if (event.key === key) setTheme(event.newValue);
+        if (event.key === key) setTheme(event.newValue, false);
       });
     })();
   </script>
