@@ -7,11 +7,17 @@
   if (!window.klinecharts) return say('Chart library failed to load');
 
   const chart = klinecharts.init('chart', { timezone: 'Africa/Dar_es_Salaam' });
-  chart.setStyles('dark');
-  chart.setStyles({
-    grid: { horizontal: { color: 'rgba(0,191,255,0.10)' }, vertical: { color: 'rgba(0,191,255,0.10)' } },
+  function applyChartTheme(mode) {
+    const light = mode === 'light';
+    chart.setStyles(light ? 'light' : 'dark');
+    chart.setStyles({
+    grid: { horizontal: { color: light ? 'rgba(51,78,108,0.12)' : 'rgba(0,191,255,0.10)' }, vertical: { color: light ? 'rgba(51,78,108,0.12)' : 'rgba(0,191,255,0.10)' } },
     candle: { bar: { upColor: '#22d3a6', downColor: '#ff5450', upBorderColor: '#22d3a6', downBorderColor: '#ff5450', upWickColor: '#22d3a6', downWickColor: '#ff5450' } },
-  });
+    });
+  }
+  applyChartTheme(localStorage.getItem('fxw_theme') === 'light' ? 'light' : 'dark');
+  window.addEventListener('storage', (event) => { if (event.key === 'fxw_theme') applyChartTheme(event.newValue); });
+  window.addEventListener('fxw-theme-change', (event) => applyChartTheme(event.detail?.theme));
   let tf = TFS[2];
   const resolutionOf = (p) => TFS.find((t) => t[2] === p.span && t[3] === p.type)[1];
   const symbol = () => ({ ticker: $('sym').value, pricePrecision: DIGITS[$('sym').value], volumePrecision: 0 });
