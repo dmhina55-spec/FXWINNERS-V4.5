@@ -863,7 +863,6 @@ select option {
   --p-neon: #2563eb;
   --p-neon-hi: #3b82f6;
 }
-:root[data-theme="light"] html,
 :root[data-theme="light"] body,
 :root[data-theme="light"] #app { background: var(--p-bg); color: var(--p-sub); }
 :root[data-theme="light"] .topbar,
