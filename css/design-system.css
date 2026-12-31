@@ -1264,3 +1264,16 @@ p {
 :root[data-theme="light"] .msg.err { color:#b42318; }
 :root[data-theme="light"] .msg.warn { color:#8a5700; }
 :root[data-theme="light"] .msg.ok { color:#087f5b; }
+
+.theme-control {
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  color:var(--txt-muted);
+  font-size:12px;
+  white-space:nowrap;
+}
+.theme-control .theme-select {
+  min-height:36px;
+  padding:6px 9px;
+}
