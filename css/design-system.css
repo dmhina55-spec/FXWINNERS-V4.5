@@ -1139,3 +1139,52 @@ p {
   outline: 2px solid var(--neon-bright);
   outline-offset: 2px;
 }
+
+
+/* Global FXWINNERS appearance: shared by the landing page and chart workspaces. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-void:#f4f7fb; --bg-base:#f4f7fb; --bg-elevated:#ffffff; --bg-panel:#ffffff;
+  --bg-card:#ffffff; --bg-glass:rgba(255,255,255,.94); --bg-glass-strong:#ffffff;
+  --neon:#2563eb; --neon-bright:#1d4ed8; --neon-deep:#1e40af;
+  --neon-soft:rgba(37,99,235,.10); --neon-dim:rgba(37,99,235,.06);
+  --neon-border:rgba(51,78,108,.22); --neon-border-strong:rgba(37,99,235,.55);
+  --ice:var(--neon); --ice-bright:var(--neon-bright); --ice-soft:var(--neon-soft);
+  --line-subtle:rgba(51,78,108,.12); --line-default:rgba(51,78,108,.22); --line-strong:rgba(37,99,235,.5);
+  --txt-primary:#172638; --txt-body:#24364b; --txt-secondary:#334155; --txt-muted:#60758b;
+}
+:root[data-theme="light"] body,
+:root[data-theme="light"] .site-header,
+:root[data-theme="light"] .site-footer,
+:root[data-theme="light"] .page,
+:root[data-theme="light"] .card,
+:root[data-theme="light"] .tour-card,
+:root[data-theme="light"] .book-showcase-card,
+:root[data-theme="light"] .discipline-stage,
+:root[data-theme="light"] .layouts-modal-content {
+  color:#24364b;
+}
+:root[data-theme="light"] body,
+:root[data-theme="light"] .site-header,
+:root[data-theme="light"] .site-footer { background:#f4f7fb; }
+:root[data-theme="light"] .site-header { border-bottom-color:#cbd5e1; box-shadow:0 4px 18px rgba(15,35,55,.08); }
+:root[data-theme="light"] .card,
+:root[data-theme="light"] .tour-card,
+:root[data-theme="light"] .book-showcase-card,
+:root[data-theme="light"] .discipline-stage { background:#ffffff; border-color:#d4deea; box-shadow:0 8px 24px rgba(20,40,60,.07); }
+:root[data-theme="light"] h1,:root[data-theme="light"] h2,:root[data-theme="light"] h3,
+:root[data-theme="light"] .tour-copy p,:root[data-theme="light"] .msg,
+:root[data-theme="light"] .site-footer { color:#334155; }
+:root[data-theme="light"] button,:root[data-theme="light"] select,:root[data-theme="light"] input,:root[data-theme="light"] textarea {
+  color:#24364b; background:#ffffff; border-color:#cbd5e1;
+}
+:root[data-theme="light"] .nav { color:#334155; }
+:root[data-theme="light"] .nav.on,:root[data-theme="light"] .nav:hover { color:#1d4ed8; background:#e8f0ff; }
+:root[data-theme="light"] .hero-stage { background:radial-gradient(ellipse at 50% 20%,#e8f1ff 0%,#f4f7fb 65%); }
+:root[data-theme="light"] .tour-preview { background:#f1f5f9; border-color:#d4deea; }
+:root[data-theme="light"] .mini-chip { color:#334155; background:#e2eaf3; }
+:root[data-theme="light"] .layout-row { background:#f8fafc; border-color:#d4deea; }
+:root[data-theme="light"] .layout-name { color:#172638; }
+:root[data-theme="light"] .layout-sub { color:#60758b; }
+:root[data-theme="light"] .accent-neon,:root[data-theme="light"] .eyebrow { color:#1d4ed8; }
+:root[data-theme="light"] .theme-select { color:#24364b; background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:7px 9px; font:inherit; }
