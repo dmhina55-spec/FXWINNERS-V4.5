@@ -255,7 +255,7 @@
       timeScale: {
         timeVisible: true,
         secondsVisible: false,
-        borderColor: 'rgba(0, 191, 255, 0.35)',
+        borderColor: themePalette().border,
         rightOffset: 8,
       },
     });
