@@ -906,3 +906,7 @@ select option {
 :root[data-theme="light"] .rrr-badge { color: #875600; background: #fff6db; }
 :root[data-theme="light"] #msg { color: #1d4ed8; }
 :root[data-theme="light"] .pane.on { box-shadow: inset 0 0 0 1px #2563eb; }
+
+:root[data-theme="light"] .chart-setting-field { color: #24364b; }
+.chart-setting-field { display:flex; align-items:center; gap:10px; padding:6px 9px; border:1px solid var(--p-line); border-radius:8px; }
+.chart-setting-field input[type="color"] { width:42px; height:30px; padding:2px; border:0; background:transparent; cursor:pointer; }
