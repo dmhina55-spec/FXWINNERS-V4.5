@@ -14,6 +14,31 @@
 </head>
 <body>
   <div class="scroll-laser" aria-hidden="true"></div>
+  <script>
+    (function () {
+      const key = 'fxw_theme';
+      const root = document.documentElement;
+      const saved = localStorage.getItem(key) === 'light' ? 'light' : 'dark';
+      root.dataset.theme = saved;
+      function setTheme(mode) {
+        const next = mode === 'light' ? 'light' : 'dark';
+        root.dataset.theme = next;
+        localStorage.setItem(key, next);
+        const control = document.getElementById('global-theme');
+        if (control) control.value = next;
+        window.dispatchEvent(new CustomEvent('fxw-theme-change', { detail: { theme: next } }));
+      }
+      document.addEventListener('DOMContentLoaded', function () {
+        const control = document.getElementById('global-theme');
+        if (!control) return;
+        control.value = root.dataset.theme;
+        control.addEventListener('change', function () { setTheme(control.value); });
+      });
+      window.addEventListener('storage', function (event) {
+        if (event.key === key) setTheme(event.newValue);
+      });
+    })();
+  </script>
 
   <!-- ==================== GLOBAL HEADER WITH 3D FXWINNERS LOGO ==================== -->
   <header class="site-header">
@@ -34,6 +59,11 @@
       <button class="nav" data-p="setup" onclick="showPage('setup', 'setup')">Data &amp; Cloud</button>
       <span class="cloud-chip" id="hdr-cloud"><span class="dot"></span><span id="hdr-cloud-txt">Local Mode</span></span>
       <a class="btn btn-cta-pro" href="pro.html">Pro Chart →</a>
+      <label class="theme-control" aria-label="Website appearance">Theme
+        <select id="global-theme" class="theme-select" aria-label="Website theme">
+          <option value="dark">Dark</option><option value="light">Light</option>
+        </select>
+      </label>
     </nav>
   </header>
 
