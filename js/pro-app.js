@@ -77,6 +77,8 @@
       wickUpColor: '#22d3a6',
       wickDownColor: '#ff5450',
       gridVisible: true,
+      upColor: '#22d3a6',
+      downColor: '#ff5450',
     },
   };
 
@@ -1496,6 +1498,7 @@
       layouts: 'Saved Chart Layouts (IndexedDB) & Multi-Chart Grid',
       sessions: 'Saved Candle Sessions',
       settings: 'Appearance Settings',
+      chartsettings: 'Chart Settings',
       replay: 'Bar Replay & Paper Money Backtest Tracker',
     };
     head.innerHTML = `<span class="panel-title">${titleMap[name] || name}</span>`;
@@ -1521,6 +1524,50 @@
         btn((themeMode === 'light' ? '✓ ' : '') + 'Light Theme', () => { applyTheme('light'); openPanel('settings'); }, themeMode === 'light' ? 'on' : '')
       );
       row(txt('Theme changes affect the terminal interface and chart canvas. Drawings, chart data and saved layouts are preserved.'));
+    }
+
+    /* --- CHART SETTINGS --- */
+    if (name === 'chartsettings') {
+      const cs = S.candleSettings;
+      const colorInput = (value, label) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'chart-setting-field';
+        wrap.append(txt(label));
+        const input = document.createElement('input');
+        input.type = 'color';
+        input.value = value;
+        wrap.append(input);
+        return { wrap, input };
+      };
+      const up = colorInput(cs.upColor || '#22d3a6', 'Bullish candle');
+      const down = colorInput(cs.downColor || '#ff5450', 'Bearish candle');
+      const bg = colorInput(themePalette().bg, 'Chart background (resets to theme default when theme changes)');
+      const applyChartColors = () => {
+        cs.upColor = up.input.value;
+        cs.downColor = down.input.value;
+        panes.forEach((p) => {
+          if (!p.chart || !p.series) return;
+          p.series.applyOptions({
+            upColor: cs.upColor, wickUpColor: cs.upColor,
+            downColor: cs.downColor, wickDownColor: cs.downColor,
+          });
+        });
+        save();
+      };
+      up.input.onchange = applyChartColors;
+      down.input.onchange = applyChartColors;
+      row(up.wrap, down.wrap);
+      const gridToggle = btn(cs.gridVisible ? '✓ Grid Lines On' : 'Grid Lines Off', () => {
+        cs.gridVisible = !cs.gridVisible;
+        const pal = themePalette();
+        panes.forEach((p) => p.chart?.applyOptions({ grid: {
+          vertLines: { color: cs.gridVisible ? pal.grid : 'transparent' },
+          horzLines: { color: cs.gridVisible ? pal.grid : 'transparent' },
+        }}));
+        save(); openPanel('chartsettings');
+      }, cs.gridVisible ? 'on' : '');
+      row(gridToggle);
+      row(txt('Theme changes automatically set the chart canvas to white in Light Theme and dark in Dark Theme. Candle colours and grid preference are saved separately.'));
     }
 
     /* --- ALL TRADINGVIEW TOOLS --- */
