@@ -270,7 +270,7 @@
     const b = document.createElement('button');
     b.type = 'button';
     b.style.cssText = 'position:absolute;left:8px;bottom:40px;z-index:26;font-size:11px;padding:6px 9px;';
-    const label = () => (b.textContent = '✛ Cursor drop: ' + (enabled ? 'ON' : 'OFF'));
+    const label = () => (b.textContent = '✛ Cursor drop: ' + (enabled ? 'ON' : 'OFF') + ' · v5');
     b.onclick = () => {
       enabled = !enabled; hide(); label(); show();
       try { localStorage.setItem(KEY, enabled ? 'on' : 'off'); } catch (e) {}
