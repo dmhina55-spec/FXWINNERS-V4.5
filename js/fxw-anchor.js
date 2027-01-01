@@ -56,9 +56,12 @@
     const chart = LC.createChart(el, options);
     chart.applyOptions({ crosshair: { vertLine: { labelVisible: false } } });
     const ts = chart.timeScale();
-    // v4.2.0 returns x = 0 for a fractional index: use the containing candle.
+    // v4.2.0 returns x = 0 for a fractional index: interpolate between candles.
     const toX = ts.logicalToCoordinate.bind(ts);
-    ts.logicalToCoordinate = (i) => toX(Math.floor(i + 1e-6));
+    ts.logicalToCoordinate = (i) => {
+      const k = Math.floor(i + 1e-6), x = toX(k);
+      return x != null && i - k > 1e-6 ? x + (i - k) * (toX(k + 1) - x) : x;
+    };
 
     const views = [{ renderer: () => ({ draw: redraw }) }];
     const addCandles = chart.addCandlestickSeries.bind(chart);
@@ -288,7 +291,7 @@
   const defaults = read('fxw_defaults', {});
   const old = new Set(Object.values(read('fxw_auto', {}).draw || {}).flat().map((d) => d.id));
   const seen = new WeakSet(), boxes = new WeakMap();
-  let selected = null, ctxSel = null, pending = null, editor = null, panel = null, barDrawing = null;
+  let selected = null, ctxSel = null, pending = null, editor = null, panel = null;
 
   const repaint = () => global.dispatchEvent(new Event('resize'));
   // pro-app saves on every lock change: toggling twice saves without changing anything.
@@ -361,12 +364,23 @@
         const hit = g._fxw.list.slice().reverse().find(({ d, m }) => [d.a, d.b, d.sl, d.tp].some((q) => q && Math.abs(m.Y(q.p) - cy) < 1));
         if (hit) { selected = { ...hit, cv: g.canvas }; ctxSel = g; }
         g.save(); g.fillStyle = '#0b1220'; g.strokeStyle = '#2962ff'; g.lineWidth = 2;
-        g.beginPath(); arc(cx, cy, 5.5, 0, Math.PI * 2); g.fill(); g.stroke(); g.restore();
+        g.beginPath(); arc(cx, cy, 5.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        if (hit && hit.d.k === 'channel') {
+          const n = widthNode(hit.d, hit.m);
+          g.beginPath(); arc(n.x, n.y, 5.5, 0, Math.PI * 2); g.fill(); g.stroke();
+        }
+        g.restore();
         return;
       }
       fill(x, y, w, h);
     };
   }
+
+  const widthNode = (d, m) => ({
+    x: (m.X(m.Ix(d.a.t)) + m.X(m.Ix(d.b.t))) / 2,
+    y: m.Y((d.a.p + d.b.p) / 2 + d.off),
+  });
+  const OWN_COLOUR = { brush: '#4DD9FF', highlighter: '#f5b942', flag: '#f5b942', arrow_up: '#22d3a6', arrow_dn: '#ff5450' };
 
   function write(g, d, text, x, y, align) {
     const size = d.textSize || 12;
@@ -417,6 +431,39 @@
       g.restore();
       return;
     }
+    if (d.k === 'channel') {
+      if (!Number.isFinite(d.off)) d.off = m.V(y1 - 48) - d.a.p; // set once, then stored in price
+      const y3 = m.Y(d.a.p + d.off), y4 = m.Y(d.b.p + d.off);
+      g.save(); g.strokeStyle = d.col || '#4DD9FF'; g.lineWidth = d.w || 1.6;
+      g.fillStyle = d.col || '#4DD9FF'; g.globalAlpha = 0.1;
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.lineTo(x2, y4); g.lineTo(x1, y3); g.closePath(); g.fill();
+      g.globalAlpha = 1;
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.moveTo(x1, y3); g.lineTo(x2, y4); g.stroke();
+      g.setLineDash([4, 4]); g.beginPath(); g.moveTo(x1, (y1 + y3) / 2); g.lineTo(x2, (y2 + y4) / 2); g.stroke();
+      g.restore();
+      return;
+    }
+    if (OWN_COLOUR[d.k]) {
+      g.save();
+      g.strokeStyle = g.fillStyle = d.col || OWN_COLOUR[d.k];
+      g.beginPath();
+      if (d.k === 'brush' || d.k === 'highlighter') {
+        g.lineWidth = d.k === 'highlighter' ? (d.w || 1.6) * 7.5 : d.w || 2.2;
+        g.globalAlpha = d.k === 'highlighter' ? 0.42 : 1;
+        g.lineCap = g.lineJoin = 'round';
+        (d.pts || [d.a, d.b]).forEach((q, n) => g[n ? 'lineTo' : 'moveTo'](m.X(m.Ix(q.t)), m.Y(q.p)));
+        g.stroke();
+      } else if (d.k === 'flag') {
+        g.lineWidth = d.w || 1.6;
+        g.moveTo(x1, y1 + 14); g.lineTo(x1, y1 - 14); g.stroke();
+        g.beginPath(); g.moveTo(x1, y1 - 14); g.lineTo(x1 + 18, y1 - 8); g.lineTo(x1, y1 - 2); g.closePath(); g.fill();
+      } else {
+        const up = d.k === 'arrow_up' ? 1 : -1;
+        g.moveTo(x1, y1 - 10 * up); g.lineTo(x1 - 7, y1 + 4 * up); g.lineTo(x1 + 7, y1 + 4 * up); g.closePath(); g.fill();
+      }
+      g.restore();
+      return;
+    }
     draw(g, d, m, dec, pw, ph);
     if (d.text && LABEL.includes(d.k)) {
       if (d.k === 'hline') write(g, d, d.text, pw / 2, y1 - 6, 'center');
@@ -431,7 +478,15 @@
     for (let j = list.length - 1; j >= 0; j--) {
       const b = TEXT.includes(list[j].k) && boxes.get(list[j]);
       if (b && x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - b.h - 6 && y <= b.y + 10) return j;
-      if (!b && hit([list[j]], m, x, y) === 0) return j;
+      const d = list[j];
+      if (d.k === 'channel' && Number.isFinite(d.off)) {
+        const ax = m.X(m.Ix(d.a.t)), bx = m.X(m.Ix(d.b.t));
+        const u = (x - ax) / (bx - ax || 1), p = d.a.p + (d.b.p - d.a.p) * u;
+        const top = m.Y(p), bottom = m.Y(p + d.off);
+        if (u >= -0.05 && u <= 1.05 && y >= Math.min(top, bottom) - 12 && y <= Math.max(top, bottom) + 12) return j;
+        continue;
+      }
+      if (!b && hit([d], m, x, y) === 0) return j;
     }
     return -1;
   };
@@ -462,35 +517,61 @@
     return ask(msg, value);
   };
 
-  /* Both end nodes move their own anchor. */
+  /* Node dragging: follows the finger continuously instead of stepping candle by candle. */
+  function timeAt(info, x) {
+    const ts = info.chart.timeScale(), c = info.times, i = ts.coordinateToLogical(x);
+    if (i == null || c.length < 2) return null;
+    const xi = ts.logicalToCoordinate(i), f = i + (x - xi) / (ts.logicalToCoordinate(i + 1) - xi);
+    const last = c.length - 1, k = Math.max(0, Math.min(last - 1, Math.floor(f)));
+    return c[k] + (f - k) * (c[k + 1] - c[k]);
+  }
   addEventListener('pointerdown', (e) => {
     const s = selected;
     if (!s || !e.isTrusted || s.d.pts || s.d.locked || /_pos$/.test(s.d.k)) return;
     if (tools.ALL_TOOLS[s.d.k].clicks !== 2 || s.cv.classList.contains('interactive')) return;
     if (!s.cv.parentElement.contains(e.target) || document.querySelector('[title="Lock All Drawings"].on')) return;
     const info = global.FXWPanes.find((i) => i.host.isConnected && s.cv.parentElement.contains(i.host));
+    if (!info) return;
     const r = s.cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    const end = ['b', 'a'].find((k) => Math.hypot(x - s.m.X(s.m.Ix(s.d[k].t)), y - s.m.Y(s.d[k].p)) < 18);
-    if (!end || !info) return;
+    const nodes = ['b', 'a'].map((k) => ({ k, x: s.m.X(s.m.Ix(s.d[k].t)), y: s.m.Y(s.d[k].p) }));
+    if (s.d.k === 'channel') nodes.unshift({ k: 'off', ...widthNode(s.d, s.m) });
+    const node = nodes.find((n) => Math.hypot(x - n.x, y - n.y) < 18);
+    if (!node) return;
     e.stopPropagation(); e.preventDefault();
     info.chart.applyOptions({ handleScroll: false, handleScale: false });
-    let moved = false;
+    let moved = false, frame = 0;
     const move = (ev) => {
       ev.stopPropagation();
-      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 6) return;
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
       if (!moved) checkpoint(s.d);
       moved = true;
-      const q = ev.clientX - r.left, t = s.m.T ? s.m.T(q) : null;
-      const p = info.series.coordinateToPrice(ev.clientY - r.top);
-      if (t != null && p != null) { s.d[end] = { t, p }; repaint(); }
+      const p = info.series.coordinateToPrice(node.y + dy);
+      if (p == null) return;
+      if (node.k === 'off') s.d.off = p - (s.d.a.p + s.d.b.p) / 2;
+      else {
+        const t = timeAt(info, node.x + dx);
+        if (t == null) return;
+        s.d[node.k] = { t, p };
+      }
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; repaint(); });
     };
     const up = () => {
       removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
       info.chart.applyOptions({ handleScroll: true, handleScale: true });
-      persist();
+      if (moved) persist();
+      repaint();
     };
     addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
   }, true);
+
+  // A tool's default changes only when the user changes a setting, never on selection.
+  ['click', 'change'].forEach((type) => document.addEventListener(type, (e) => {
+    const title = e.target.closest?.('#sel-bar [title]')?.title;
+    const wanted = type === 'click' ? ['Line width', 'Line style'] : ['Color', 'Apply template'];
+    const d = selected && selected.d;
+    if (d && wanted.includes(title)) setTimeout(() => remember(d), 0);
+  }, true));
 
   /* Undo button in the top bar. */
   const top = document.querySelector('.topbar .brand-link');
@@ -502,7 +583,7 @@
     top.after(u);
   }
 
-  /* Settings panel, opened from the selected drawing's toolbar. */
+  /* One settings panel, opened by the toolbar's gear. */
   function openSettings() {
     if (panel) { panel.remove(); panel = null; return; }
     if (!selected) return;
@@ -522,6 +603,14 @@
     };
     const button = (text, fn, parent = panel) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.onclick = fn; parent.append(b); };
     const reopen = () => { openSettings(); openSettings(); };
+    const dec = Math.max(2, (String(d.a.p).split('.')[1] || '').length > 3 ? 5 : 3);
+    if (!/_pos$/.test(d.k)) {
+      row('Color', 'color', d.col || OWN_COLOUR[d.k] || '#4dd9ff', (v) => (d.col = v));
+      row('Line width', 'number', d.w || 1.6, (v) => (d.w = Math.min(10, Math.max(0.5, +v || 1.6))));
+      row('Dashed line', 'checkbox', !!d.dash, (v) => (d.dash = v));
+    }
+    (/_pos$/.test(d.k) ? [['Entry', 'a'], ['Stop loss', 'sl'], ['Take profit', 'tp']] : [['Price 1', 'a'], ['Price 2', 'b']])
+      .forEach(([name, k]) => d[k] && row(name, 'number', +d[k].p.toFixed(dec), (v) => { if (v !== '' && isFinite(+v)) d[k] = { ...d[k], p: +v }; }));
     if (TEXT.includes(d.k) || LABEL.includes(d.k)) {
       row('Text', 'text', d.text || '', (v) => (d.text = v));
       row('Text size', 'number', d.textSize || 12, (v) => (d.textSize = Math.min(40, Math.max(8, +v || 12))));
@@ -547,14 +636,10 @@
     const bar = document.getElementById('sel-bar');
     if (panel && (!bar || bar.style.display === 'none')) { panel.remove(); panel = null; }
     if (!bar || !bar.children.length || bar.querySelector('.fxw-more')) return;
-    const b = document.createElement('button');
-    b.className = 'fxw-more'; b.textContent = 'Aa / Levels'; b.onclick = openSettings;
+    const gear = bar.querySelector('button[title="Settings"]');
+    if (gear) gear.onclick = openSettings;
     const c = document.createElement('button');
-    c.textContent = '⧉ Clone'; c.onclick = clone;
-    bar.prepend(b, c);
-    // The toolbar rebuilds after a change to the same drawing: keep that as the tool's default.
-    // Only selecting a different drawing changes no default.
-    if (selected && selected.d === barDrawing) remember(selected.d);
-    barDrawing = selected && selected.d;
+    c.className = 'fxw-more'; c.textContent = '⧉ Clone'; c.onclick = clone;
+    bar.prepend(c);
   }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
 })(window);
