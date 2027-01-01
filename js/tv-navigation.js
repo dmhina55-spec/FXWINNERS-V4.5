@@ -45,6 +45,7 @@
   // Switch to manual price scaling using exactly what is on screen now.
   function lock(st) {
     if (st.range) return true;
+    st.bySwipe = false;
     if (!st.series) return false;
     const h = plotHeight(st), top = h * MARGINS.top, bottom = h * (1 - MARGINS.bottom);
     const max = st.series.coordinateToPrice(top), min = st.series.coordinateToPrice(bottom);
@@ -65,6 +66,7 @@
   // factor > 1 shows more prices (shorter candles). The price at screen height y stays put.
   function stretchPrice(st, factor, y) {
     if (!st.range || !(factor > 0)) return;
+    st.bySwipe = false;
     const { min, max } = st.range, h = plotHeight(st);
     const k = (y - h * MARGINS.top) / innerPx(st);
     const at = max - k * (max - min), span = (max - min) * factor;
@@ -72,6 +74,9 @@
     applyRange(st);
   }
   const releaseAll = () => states.forEach(release);
+  // Zooming fits the prices again, like the live market widget. A scale the
+  // trader set on the price axis is kept; one left behind by a swipe is not.
+  const fitOnZoom = (st) => { if (st.bySwipe) release(st); };
 
   /* ---------- Touch crosshair (only a long press can summon it) ---------- */
   // The chart does not report a crosshair set from code, so tell the listeners
@@ -162,6 +167,7 @@
             const lastBar = st.count - 1;
             let anchor = lastBar >= 0 && xOf(v, lastBar) >= 0 && xOf(v, lastBar) <= v.w ? lastBar : v.to;
             if (w.x != null) anchor = logicalAt(v, w.x);
+            fitOnZoom(st);
             zoomTime(v, w.factor, anchor, w.x != null ? w.x : xOf(v, anchor));
           }
         }
@@ -197,12 +203,10 @@
       } else if (g.type === 'pinch') {
         const a = g.done, b = g.now;
         g.done = b;
-        if (g.vertical) { // fingers above each other: stretch the price scale
-          stretchPrice(st, a.gap / b.gap, a.y);
-          panPrice(st, b.y - a.y);
-        } else {          // fingers side by side: zoom the candles around the fingers
-          zoomTime(v, 1 + (b.gap / a.gap - 1) * PINCH_SENSITIVITY, logicalAt(v, a.x), b.x);
-        }
+        // One zoom for any finger angle: candles follow the spread, prices auto-fit.
+        if (b.gap !== a.gap) fitOnZoom(st);
+        zoomTime(v, 1 + (b.gap / a.gap - 1) * PINCH_SENSITIVITY, logicalAt(v, a.x), b.x);
+        panPrice(st, b.y - a.y); // only moves a scale set on the price axis
       }
     }
 
@@ -228,13 +232,11 @@
     /* Fingers */
     const pinchPoint = (touches) => {
       const a = local(touches[0]), b = local(touches[1]);
-      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dx: Math.abs(a.x - b.x), dy: Math.abs(a.y - b.y) };
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, gap: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)) };
     };
-    const measure = (p, vertical) => Object.assign(p, { gap: Math.max(20, vertical ? p.dy : Math.hypot(p.dx, p.dy)) });
-    function startPinch(st, e) {
-      const p = pinchPoint(e.touches), vertical = p.dy > p.dx * 2;
-      if (vertical && !lock(st)) return;
-      g = { type: 'pinch', vertical, done: measure(p, vertical), now: p };
+    function startPinch(e) {
+      const p = pinchPoint(e.touches);
+      g = { type: 'pinch', done: p, now: p };
     }
     function startOne(st, t) {
       const q = local(t);
@@ -267,7 +269,7 @@
       swallow = e.touches.length > 1 || !onTimeAxis(st, first);
       if (swallow) e.stopPropagation();
       busy = true;
-      if (e.touches.length === 2) { hideCross(st); startPinch(st, e); }
+      if (e.touches.length === 2) { hideCross(st); startPinch(e); }
       else if (e.touches.length === 1) {
         startOne(st, e.touches[0]);
         if (g) g.caught = wasGliding;
@@ -279,7 +281,7 @@
       if (!g || !st || st.locked) return;
       if (g.type === 'pinch') {
         if (e.touches.length !== 2) return;
-        g.now = measure(pinchPoint(e.touches), g.vertical);
+        g.now = pinchPoint(e.touches);
       } else {
         const q = local(e.touches[0]), now = performance.now();
         if (g.type === 'wait') {
@@ -293,7 +295,9 @@
             g.type = 'pan';
             g.ax = dy > dx * 2 ? 0 : 1;
             g.ay = dx > dy * 2 ? 0 : 1;
-            if (g.ay && !lock(st)) g.ay = 0;
+            if (g.ay && !st.range) {
+              if (lock(st)) st.bySwipe = true; else g.ay = 0;
+            }
             g.done = g.from; // count from where the finger landed: no lag behind it
           }
         }
