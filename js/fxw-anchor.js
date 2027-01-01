@@ -159,13 +159,28 @@
     if (ui) Object.values(ui.els).forEach((e) => e.remove());
     ui = null; aim = null; first = null; grip = null;
   }
+  // Show the cursor in the middle of the active chart as soon as a tool is picked.
+  // Deferred so pro-app has switched the canvas into drawing mode first.
+  function show() {
+    setTimeout(() => {
+      const cv = document.querySelector('#grid .pane.on canvas.pane-draw-cv');
+      if (!cv || ui || !usable(cv)) return;
+      const info = alive(cv.parentElement);
+      if (!info) return;
+      aim = {
+        x: info.chart.timeScale().width() / 2,
+        y: (info.host.clientHeight - info.chart.timeScale().height()) / 2,
+      };
+      paint(cv, info);
+    }, 0);
+  }
   // Remember which drawing tool was picked (favourites, dock or tools panel).
   addEventListener('click', (e) => {
     const b = e.target.closest && e.target.closest('button');
     if (!b) return;
     const name = b.title || b.textContent.trim();
     const found = Object.values(tools.ALL_TOOLS).find((t) => t.name === name);
-    if (found) { hide(); tool = found; }
+    if (found) { hide(); tool = found; show(); }
   }, true);
 
   const usable = (cv) => enabled && tool && tool.clicks && !tool.freehand &&
@@ -210,6 +225,7 @@
     if (tool.clicks === 2) send('pointermove', b);
     send('pointerup', b);
     delete cv.setPointerCapture;
+    show(); // "Stay in drawing mode": ready for the next one
   }
 
   ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach((type) => {
@@ -252,7 +268,7 @@
     b.style.cssText = 'position:absolute;left:8px;bottom:40px;z-index:26;font-size:11px;padding:6px 9px;';
     const label = () => (b.textContent = '✛ Cursor drop: ' + (enabled ? 'ON' : 'OFF'));
     b.onclick = () => {
-      enabled = !enabled; hide(); label();
+      enabled = !enabled; hide(); label(); show();
       try { localStorage.setItem(KEY, enabled ? 'on' : 'off'); } catch (e) {}
     };
     label();
