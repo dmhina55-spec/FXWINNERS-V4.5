@@ -72,9 +72,9 @@
     hideDraw: false,
     lockDraw: false,
     candleSettings: {
-      upColor: '#22d3a6',
+      upColor: '#26a69a',
       downColor: '#ff5450',
-      wickUpColor: '#22d3a6',
+      wickUpColor: '#26a69a',
       wickDownColor: '#ff5450',
       gridVisible: true,
     },
@@ -85,7 +85,12 @@
   // Clean obsolete properties if carried over from v2.0
   delete S.script;
   delete S.pineBars;
-  S.candleSettings = Object.assign({}, DEF.candleSettings, S.candleSettings || {});
+  // Swap the old bullish green kept in saved sessions and layouts for the new one.
+  const newGreen = (cs) => {
+    ['upColor', 'wickUpColor'].forEach((k) => { if (cs[k] === '#22d3a6') cs[k] = DEF.candleSettings[k]; });
+    return cs;
+  };
+  S.candleSettings = newGreen(Object.assign({}, DEF.candleSettings, S.candleSettings || {}));
   S.favTool = (S.favTool || DEF.favTool).filter((id) => window.FXWTools && window.FXWTools.ALL_TOOLS[id]);
   if (!S.favTool.length) S.favTool = DEF.favTool.slice();
 
@@ -265,10 +270,10 @@
       },
     });
     p.series = p.chart.addCandlestickSeries({
-      upColor: cs.upColor || '#22d3a6',
+      upColor: cs.upColor || '#26a69a',
       downColor: cs.downColor || '#ff5450',
       borderVisible: false,
-      wickUpColor: cs.wickUpColor || cs.upColor || '#22d3a6',
+      wickUpColor: cs.wickUpColor || cs.upColor || '#26a69a',
       wickDownColor: cs.wickDownColor || cs.downColor || '#ff5450',
       priceFormat: { type: 'price', precision: dec, minMove: 1 / 10 ** dec },
     });
@@ -1469,7 +1474,7 @@
     if (Array.isArray(ly.panes) && ly.panes.length) S.panes = JSON.parse(JSON.stringify(ly.panes));
     else if (ly.symbol) S.panes = [{ sym: ly.symbol, tf: ly.timeframe || 'M15', ind: {} }];
     if (ly.drawings && typeof ly.drawings === 'object') S.draw = JSON.parse(JSON.stringify(ly.drawings));
-    if (ly.candleSettings) S.candleSettings = Object.assign({}, DEF.candleSettings, ly.candleSettings);
+    if (ly.candleSettings) S.candleSettings = newGreen(Object.assign({}, DEF.candleSettings, ly.candleSettings));
     if (Array.isArray(ly.favTool) && ly.favTool.length) S.favTool = ly.favTool.filter((id) => window.FXWTools.ALL_TOOLS[id]);
     if (Array.isArray(ly.favTF) && ly.favTF.length) S.favTF = ly.favTF.slice();
     if (ly.toolbarPrefs) Object.assign(S, ly.toolbarPrefs);

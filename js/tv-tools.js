@@ -423,7 +423,7 @@
           const bodyBottom = Y(Math.min(bar.o, bar.c));
           if (bodyBottom < candleTop || bodyTop > candleBottom) return;
           const up = bar.c >= bar.o;
-          const candleColor = up ? '#22d3a6' : '#ff5450';
+          const candleColor = up ? '#26a69a' : '#ff5450';
           g.save();
           g.strokeStyle = candleColor;
           g.fillStyle = candleColor;
