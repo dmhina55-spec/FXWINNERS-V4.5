@@ -1,0 +1,411 @@
+/* FXWINNERS TradingView-style chart navigation (Lightweight Charts 4.2.0).
+   Load AFTER js/fxw-anchor.js, BEFORE js/pro-app.js. Replaces js/fxw-swipe.js.
+   Only moves the view; drawings and their saved time/price are never touched. */
+(function (global) {
+  const LC = global.LightweightCharts;
+  if (!LC) return;
+
+  /* ========== SETTINGS ========== */
+  const ZOOM_SENSITIVITY = 0.0015;  // mouse wheel / trackpad zoom speed: higher = faster
+  const SWIPE_SPEED_X = 1;          // 1 = candle stays under your finger (old file used 3)
+  const SWIPE_SPEED_Y = 1;          // 1 = price stays under your finger (old file used 2)
+  const AXIS_SENSITIVITY = 0.005;   // price-axis stretch speed
+  const MIN_SPACING = 0.5;          // px per candle, fully zoomed out
+  const MAX_SPACING = 50;           // px per candle, fully zoomed in
+  const DEFAULT_SPACING = 6;
+  const MARGINS = { top: 0.1, bottom: 0.08 };
+  const GLIDE_MS = 325;             // glide after a flick; 0 = no glide
+  const PREFETCH = 1200;            // candles left off-screen before older history is fetched
+
+  // The chart's own touch drag, pinch and wheel zoom are off: this file does them.
+  const SCROLL = { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: false, vertTouchDrag: false };
+  const SCALE = { mouseWheel: false, pinch: false, axisPressedMouseMove: { time: true, price: false }, axisDoubleClickReset: true };
+
+  const states = [];
+  let busy = false; // true while a finger is down or the chart is gliding
+
+  /* ---------- Price range ---------- */
+  const auto = (base) => base();
+  const hidden = () => null;
+  function release(st) {
+    if (!st.range) return;
+    st.range = null;
+    try {
+      st.series.applyOptions({ autoscaleInfoProvider: auto });
+      st.lines.forEach((l) => l.applyOptions({ autoscaleInfoProvider: auto }));
+    } catch (e) {}
+  }
+  const applyRange = (st) => st.series.applyOptions({
+    autoscaleInfoProvider: () => (st.range ? { priceRange: { minValue: st.range.min, maxValue: st.range.max } } : null),
+  });
+  const plotHeight = (st) => st.host.clientHeight - st.chart.timeScale().height();
+  // Switch to manual price scaling using exactly what is on screen now.
+  function lock(st) {
+    if (st.range) return true;
+    if (!st.series) return false;
+    const h = plotHeight(st), top = h * MARGINS.top, bottom = h * (1 - MARGINS.bottom);
+    const max = st.series.coordinateToPrice(top), min = st.series.coordinateToPrice(bottom);
+    if (max == null || min == null || !(max > min)) return false;
+    st.range = { min, max };
+    applyRange(st);
+    st.lines.forEach((l) => l.applyOptions({ autoscaleInfoProvider: hidden }));
+    st.chart.priceScale('right').applyOptions({ autoScale: true });
+    return true;
+  }
+  const innerPx = (st) => plotHeight(st) * (1 - MARGINS.top - MARGINS.bottom);
+  function panPrice(st, dy) {
+    if (!dy || !st.range) return;
+    const shift = (dy * (st.range.max - st.range.min)) / innerPx(st);
+    st.range.min += shift; st.range.max += shift;
+    applyRange(st);
+  }
+  // factor > 1 shows more prices (shorter candles). The price at screen height y stays put.
+  function stretchPrice(st, factor, y) {
+    if (!st.range || !(factor > 0)) return;
+    const { min, max } = st.range, h = plotHeight(st);
+    const k = (y - h * MARGINS.top) / innerPx(st);
+    const at = max - k * (max - min), span = (max - min) * factor;
+    st.range = { min: at - (1 - k) * span, max: at + k * span };
+    applyRange(st);
+  }
+  const releaseAll = () => states.forEach(release);
+  addEventListener('change', (e) => { if (e.target.id === 'sym') releaseAll(); }, true);
+  addEventListener('click', (e) => { if (e.target.closest && e.target.closest('#tfs, #fit')) releaseAll(); }, true);
+
+  /* ---------- Time scale ---------- */
+  function view(st) {
+    const ts = st.chart.timeScale(), r = ts.getVisibleLogicalRange(), w = ts.width();
+    return r && w ? { ts, w, to: r.to, spacing: w / (r.to - r.from + 1) } : null;
+  }
+  const logicalAt = (v, x) => v.to + 0.5 - (v.w - 1 - x) / v.spacing;
+  const xOf = (v, i) => v.w - 1 - (v.to + 0.5 - i) * v.spacing;
+  // Zoom so that candle position `anchor` ends up at screen position x.
+  function zoomTime(v, factor, anchor, x) {
+    const low = Math.min(MIN_SPACING, v.spacing), high = Math.max(MAX_SPACING, v.spacing);
+    const s = Math.max(low, Math.min(high, v.spacing * factor));
+    const to = anchor - 0.5 + (v.w - 1 - x) / s;
+    v.ts.setVisibleLogicalRange({ from: to - v.w / s + 1, to });
+  }
+
+  /* ---------- Per chart input ---------- */
+  function bind(host) {
+    const ac = new AbortController();
+    const target = host.parentElement || host; // also catches the wheel over the drawing layer
+    const on = (el, type, fn) => el.addEventListener(type, fn, { capture: true, passive: false, signal: ac.signal });
+    const state = () => host._fxw;
+    const local = (p) => {
+      const r = host.getBoundingClientRect();
+      return { x: p.clientX - r.left, y: p.clientY - r.top };
+    };
+    const onPriceAxis = (st, q) => q.x > st.chart.timeScale().width() && q.y < plotHeight(st);
+    const onTimeAxis = (st, q) => q.y >= plotHeight(st);
+    host.style.touchAction = 'none';
+
+    let frame = 0, last = 0;
+    let wheel = null;   // wheel zoom waiting for the next frame
+    let g = null;       // current touch gesture
+    let glide = null;   // motion after a flick
+    let lastTap = 0;
+
+    const stopGlide = () => { glide = null; busy = !!g; };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(step); };
+
+    /* One view update per screen frame, so zoom and pan never fight. */
+    function step(now) {
+      frame = 0;
+      const dt = Math.max(1, Math.min(40, now - (last || now - 16)));
+      last = now;
+      const st = state();
+      if (!st) return;
+      try {
+        if (wheel) {
+          const v = view(st), w = wheel;
+          wheel = null;
+          if (v) {
+            // Ctrl/Cmd: under the cursor. Otherwise the last candle stays put.
+            const lastBar = st.count - 1;
+            let anchor = lastBar >= 0 && xOf(v, lastBar) >= 0 && xOf(v, lastBar) <= v.w ? lastBar : v.to;
+            if (w.x != null) anchor = logicalAt(v, w.x);
+            zoomTime(v, w.factor, anchor, w.x != null ? w.x : xOf(v, anchor));
+          }
+        }
+        if (g && g.dirty) { g.dirty = false; moveGesture(st); }
+        if (glide) {
+          const v = view(st);
+          if (v) {
+            if (glide.vx) v.ts.scrollToPosition(v.ts.scrollPosition() - (glide.vx * dt) / v.spacing, false);
+            panPrice(st, glide.vy * dt);
+          }
+          const k = Math.exp(-dt / GLIDE_MS);
+          glide.vx *= k; glide.vy *= k;
+          if (Math.hypot(glide.vx, glide.vy) < 0.02) stopGlide(); else schedule();
+        }
+      } catch (e) { stopGlide(); } // chart was removed
+    }
+
+    function moveGesture(st) {
+      const v = view(st);
+      if (!v) return;
+      if (g.type === 'pan') {
+        const dx = (g.now.x - g.done.x) * SWIPE_SPEED_X * g.ax;
+        const dy = (g.now.y - g.done.y) * SWIPE_SPEED_Y * g.ay;
+        g.done = g.now;
+        if (dx) v.ts.scrollToPosition(v.ts.scrollPosition() - dx / v.spacing, false);
+        panPrice(st, dy);
+      } else if (g.type === 'axis') {
+        const dy = g.now.y - g.done.y;
+        g.done = g.now;
+        stretchPrice(st, Math.exp(dy * AXIS_SENSITIVITY), plotHeight(st) / 2);
+      } else if (g.type === 'pinch') {
+        const a = g.done, b = g.now;
+        g.done = b;
+        if (g.vertical) { // fingers above each other: stretch the price scale
+          stretchPrice(st, a.gap / b.gap, a.y);
+          panPrice(st, b.y - a.y);
+        } else {          // fingers side by side: zoom the candles around the fingers
+          zoomTime(v, b.gap / a.gap, logicalAt(v, a.x), b.x);
+        }
+      }
+    }
+
+    /* Wheel and trackpad */
+    on(target, 'wheel', (e) => {
+      const st = state();
+      if (!st || st.locked) return;
+      stopGlide();
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // sideways trackpad scroll: the chart pans
+      const q = local(e);
+      if (onTimeAxis(st, q)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      if (onPriceAxis(st, q)) {
+        if (lock(st)) stretchPrice(st, Math.exp(delta * ZOOM_SENSITIVITY), q.y);
+        return;
+      }
+      const factor = Math.exp(-delta * ZOOM_SENSITIVITY) * (wheel ? wheel.factor : 1);
+      wheel = { factor, x: e.ctrlKey || e.metaKey ? q.x : null };
+      schedule();
+    });
+
+    /* Fingers */
+    const pinchPoint = (touches) => {
+      const a = local(touches[0]), b = local(touches[1]);
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dx: Math.abs(a.x - b.x), dy: Math.abs(a.y - b.y) };
+    };
+    const measure = (p, vertical) => Object.assign(p, { gap: Math.max(20, vertical ? p.dy : Math.hypot(p.dx, p.dy)) });
+    function startPinch(st, e) {
+      const p = pinchPoint(e.touches), vertical = p.dy > p.dx * 2;
+      if (vertical && !lock(st)) return;
+      g = { type: 'pinch', vertical, done: measure(p, vertical), now: p };
+    }
+    function startOne(st, t) {
+      const q = local(t);
+      if (onTimeAxis(st, q)) return; // the chart's own time-axis drag
+      const type = onPriceAxis(st, q) ? 'axis' : 'wait';
+      g = { type, start: performance.now(), from: q, done: q, now: q, samples: [] };
+    }
+
+    on(host, 'touchstart', (e) => {
+      const st = state();
+      const wasGliding = !!glide;
+      stopGlide();
+      g = null;
+      if (!st || st.locked) return; // a drawing is being moved
+      busy = true;
+      if (e.touches.length === 2) startPinch(st, e);
+      else if (e.touches.length === 1) {
+        startOne(st, e.touches[0]);
+        if (g) g.caught = wasGliding;
+      }
+    });
+
+    on(host, 'touchmove', (e) => {
+      const st = state();
+      if (!g || !st || st.locked) return;
+      if (g.type === 'pinch') {
+        if (e.touches.length !== 2) return;
+        g.now = measure(pinchPoint(e.touches), g.vertical);
+      } else {
+        const q = local(e.touches[0]), now = performance.now();
+        if (g.type === 'wait') {
+          const dx = Math.abs(q.x - g.from.x), dy = Math.abs(q.y - g.from.y);
+          if (Math.hypot(dx, dy) <= 5) return;
+          if (now - g.start > 240 && !g.caught) { g = null; return; } // long press is the crosshair
+          // Mostly straight swipes stay on one axis; diagonal swipes move both.
+          g.type = 'pan';
+          g.ax = dy > dx * 2 ? 0 : 1;
+          g.ay = dx > dy * 2 ? 0 : 1;
+          if (g.ay && !lock(st)) g.ay = 0;
+          g.done = g.from; // count from where the finger landed: no lag behind it
+        }
+        if (g.type === 'axis' && !st.range) {
+          if (Math.abs(q.y - g.from.y) <= 5 || !lock(st)) return;
+          g.done = g.from;
+        }
+        g.now = q;
+        g.samples.push({ x: q.x, y: q.y, t: now });
+        while (g.samples.length > 2 && now - g.samples[0].t > 100) g.samples.shift();
+      }
+      e.preventDefault(); e.stopPropagation();
+      g.dirty = true;
+      schedule();
+    });
+
+    function end(e) {
+      const st = state();
+      if (g && st) {
+        if (g.dirty) { g.dirty = false; moveGesture(st); }
+        const s = g.samples, now = performance.now();
+        if (g.type === 'pan' && e.type === 'touchend' && GLIDE_MS && s.length > 1 && now - s[s.length - 1].t < 80) {
+          const a = s[0], b = s[s.length - 1], span = Math.max(8, b.t - a.t);
+          const cap = (n) => Math.max(-6, Math.min(6, n));
+          glide = { vx: cap(((b.x - a.x) / span) * SWIPE_SPEED_X) * g.ax, vy: cap(((b.y - a.y) / span) * SWIPE_SPEED_Y) * g.ay };
+          last = 0;
+          schedule();
+        }
+        // Double-tap the price axis to fit the prices again.
+        if (g.type === 'axis' && e.type === 'touchend' && Math.abs(g.now.y - g.from.y) <= 5 && now - g.start < 250) {
+          if (now - lastTap < 350) release(st);
+          lastTap = now;
+        }
+      }
+      g = null;
+      // One finger left after a pinch carries on as a swipe.
+      if (st && !st.locked && e.touches.length === 1) {
+        startOne(st, e.touches[0]);
+        if (g) g.caught = true;
+      }
+      busy = !!g || !!glide;
+    }
+    on(host, 'touchend', end);
+    on(host, 'touchcancel', end);
+
+    /* Mouse: the chart pans sideways itself; add up/down pan and price-axis stretch. */
+    on(host, 'pointerdown', (e) => {
+      const st = state();
+      if (!st || st.locked || e.pointerType !== 'mouse' || e.button !== 0) return;
+      stopGlide();
+      const q = local(e), axis = onPriceAxis(st, q);
+      if (onTimeAxis(st, q) || (!axis && !st.range)) return;
+      let prev = q.y;
+      const move = (ev) => {
+        if (st.locked) return;
+        if (!(ev.buttons & 1)) return up();
+        const y = local(ev).y;
+        if (axis) {
+          if (!st.range && (Math.abs(y - q.y) <= 3 || !lock(st))) return;
+          stretchPrice(st, Math.exp((y - prev) * AXIS_SENSITIVITY), plotHeight(st) / 2);
+        } else panPrice(st, y - prev);
+        prev = y;
+      };
+      const up = () => {
+        removeEventListener('pointermove', move, true);
+        removeEventListener('pointerup', up, true);
+        removeEventListener('pointercancel', up, true);
+      };
+      addEventListener('pointermove', move, true);
+      addEventListener('pointerup', up, true);
+      addEventListener('pointercancel', up, true);
+    });
+
+    on(host, 'dblclick', (e) => {
+      const st = state();
+      if (st && onPriceAxis(st, local(e))) release(st);
+    });
+
+    return () => { ac.abort(); cancelAnimationFrame(frame); busy = false; };
+  }
+
+  function createChart(el, options) {
+    const chart = LC.createChart(el, options);
+    const st = { host: el, chart, series: null, lines: [], range: null, count: 0, step: 0, locked: false };
+    for (let i = states.length - 1; i >= 0; i--) if (!states[i].host.isConnected) states.splice(i, 1);
+    states.push(st);
+
+    // Other files switch scrolling off and on while a drawing is dragged.
+    const applyOptions = chart.applyOptions.bind(chart);
+    chart.applyOptions = (o) => {
+      const next = Object.assign({}, o);
+      if ('handleScroll' in next) {
+        st.locked = next.handleScroll === false;
+        next.handleScroll = st.locked ? false : SCROLL;
+      }
+      if ('handleScale' in next) next.handleScale = next.handleScale === false ? false : SCALE;
+      applyOptions(next);
+    };
+    chart.applyOptions({
+      handleScroll: true,
+      handleScale: true,
+      kineticScroll: { touch: false, mouse: false },
+      timeScale: { barSpacing: DEFAULT_SPACING, minBarSpacing: MIN_SPACING },
+      rightPriceScale: { scaleMargins: MARGINS },
+    });
+
+    if (el._fxwDestroy) el._fxwDestroy();
+    el._fxw = st;
+    el._fxwDestroy = bind(el);
+
+    const remove = chart.remove.bind(chart);
+    chart.remove = () => {
+      if (el._fxw === st) { el._fxwDestroy(); el._fxw = el._fxwDestroy = null; }
+      const i = states.indexOf(st);
+      if (i >= 0) states.splice(i, 1);
+      remove();
+    };
+
+    const addCandles = chart.addCandlestickSeries.bind(chart);
+    chart.addCandlestickSeries = (opts) => {
+      const series = addCandles(opts);
+      st.series = series;
+      const setData = series.setData.bind(series);
+      let newest = 0;
+      series.setData = (data) => {
+        const n = data.length;
+        const gap = n > 1 ? Math.min(...data.slice(-20).map((b, i, a) => (i ? b.time - a[i - 1].time : Infinity))) : 0;
+        const inView = !st.range || data.slice(-1000).some((b) => b.high >= st.range.min && b.low <= st.range.max);
+        if (st.range && (!inView || (gap && st.step && gap !== st.step))) release(st);
+        if (gap) st.step = gap;
+        st.count = n;
+        newest = n ? data[n - 1].time : 0;
+        setData(data);
+      };
+      const update = series.update.bind(series);
+      series.update = (bar) => {
+        update(bar);
+        if (newest && bar.time > newest) st.count++;
+        newest = Math.max(newest, bar.time);
+      };
+      return series;
+    };
+    const addLine = chart.addLineSeries.bind(chart);
+    chart.addLineSeries = (opts) => {
+      const line = addLine(opts);
+      st.lines.push(line);
+      if (st.range) line.applyOptions({ autoscaleInfoProvider: hidden });
+      return line;
+    };
+    const removeSeries = chart.removeSeries.bind(chart);
+    chart.removeSeries = (s) => { st.lines = st.lines.filter((l) => l !== s); removeSeries(s); };
+
+    const ts = chart.timeScale();
+    const subscribe = ts.subscribeVisibleLogicalRangeChange.bind(ts);
+    ts.subscribeVisibleLogicalRangeChange = (handler) => {
+      let timer = 0;
+      // Fetch history while the chart is at rest, not in the middle of a swipe.
+      const idle = () => {
+        if (busy) { timer = setTimeout(idle, 200); return; }
+        let r = null;
+        try { r = ts.getVisibleLogicalRange(); } catch (e) { return; }
+        if (r && r.from >= 20 && r.from < PREFETCH) handler({ from: r.from - PREFETCH, to: r.to });
+      };
+      subscribe((range) => {
+        handler(range);
+        clearTimeout(timer);
+        timer = setTimeout(idle, 200);
+      });
+    };
+    return chart;
+  }
+
+  global.LightweightCharts = Object.assign({}, LC, { createChart });
+})(window);
