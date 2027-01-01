@@ -7,6 +7,7 @@
   if (!LC || !tools) return;
 
   const panes = []; // {host, chart, series, times}
+  global.FXWPanes = panes;
   const alive = (el) => panes.find((i) => i.host.isConnected && el.contains(i.host));
 
   const div = (parent, css) => {
@@ -274,4 +275,286 @@
     label();
     dock.append(b);
   });
+})(window);
+
+/* ===== Drawing settings, round nodes, both-end dragging, inline text, Fib levels ===== */
+(function (global) {
+  const tools = global.FXWTools;
+  if (!tools || !global.FXWPanes) return;
+  const TEXT = ['text', 'anchored_text', 'note', 'price_note', 'callout'];
+  const LABEL = ['rect', 'trend', 'hline', 'hray', 'vline', 'ray', 'ext_line', 'arrow_line'];
+  const STYLE = ['col', 'w', 'dash', 'textCol', 'textSize', 'border', 'levels', 'showPrice', 'showLevel'];
+  const read = (k, f) => { try { return JSON.parse(localStorage.getItem(k)) || f; } catch (e) { return f; } };
+  const defaults = read('fxw_defaults', {});
+  const old = new Set(Object.values(read('fxw_auto', {}).draw || {}).flat().map((d) => d.id));
+  const seen = new WeakSet(), boxes = new WeakMap();
+  let selected = null, ctxSel = null, pending = null, editor = null, panel = null, barDrawing = null;
+
+  const repaint = () => global.dispatchEvent(new Event('resize'));
+  // pro-app saves on every lock change: toggling twice saves without changing anything.
+  function persist() {
+    const find = () => document.querySelector('#sel-bar button[title="Lock"],#sel-bar button[title="Unlock"]');
+    if (find()) { find().click(); find().click(); }
+  }
+  // Record an Undo step: re-applying the current colour goes through pro-app's own history.
+  function checkpoint(d) {
+    const i = document.querySelector('#sel-bar input[type=color]');
+    if (!i || !i.onchange) return;
+    const had = d.col;
+    i.onchange();
+    if (had === undefined) delete d.col;
+  }
+
+  const lists = new WeakMap(); // drawing -> the saved list that holds it
+  function clone() {
+    if (!selected) return;
+    const { d, m, cv } = selected;
+    const info = global.FXWPanes.find((i) => i.host.isConnected && cv.parentElement.contains(i.host));
+    if (!info) return;
+    const copy = JSON.parse(JSON.stringify(d));
+    copy.id = 'fxw-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    copy.locked = false;
+    const shift = (q) => {
+      const p = info.series.coordinateToPrice(m.Y(q.p) + 30);
+      return { t: m.T(m.X(m.Ix(q.t)) + 30), p: p == null ? q.p : p };
+    };
+    ['a', 'b', 'sl', 'tp'].forEach((k) => { if (copy[k]) copy[k] = shift(copy[k]); });
+    if (copy.pts) copy.pts = copy.pts.map(shift);
+    // A tap sent to the chart makes pro-app hand over its drawing list and select.
+    const tap = (x, y) => {
+      const r = cv.getBoundingClientRect();
+      ['pointerdown', 'pointerup'].forEach((type) => info.host.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: r.left + x, clientY: r.top + y })));
+    };
+    checkpoint(d);
+    tap(1, 1);
+    const list = lists.get(d);
+    if (!list) return;
+    old.add(copy.id);
+    list.push(copy);
+    repaint();
+    const at = (copy.pts && copy.pts[0]) || copy.a;
+    tap(m.X(m.Ix(at.t)), m.Y(at.p));
+    persist();
+  }
+
+  function remember(d) {
+    const s = {};
+    STYLE.forEach((k) => { if (d[k] !== undefined) s[k] = d[k]; });
+    defaults[d.k] = s;
+    try { localStorage.setItem('fxw_defaults', JSON.stringify(defaults)); } catch (e) {}
+  }
+  const levels = (d) => d.levels || (d.k === 'fib' ? [0, 0.25, 0.382, 0.5, 0.618, 0.75, 1, 1.47] : [0, 0.618, 1, 1.272, 1.47, 1.618, 2.618]).map((v) => ({ v, on: true }));
+
+  // Nodes: hidden until selected, then round.
+  function patch(g) {
+    if (g._fxw) return;
+    g._fxw = { list: [] };
+    const fill = g.fillRect.bind(g), stroke = g.strokeRect.bind(g), arc = g.arc.bind(g), clear = g.clearRect.bind(g);
+    const grip = (w, h) => w === 8 && h === 14;
+    g.clearRect = (...a) => { g._fxw.list = []; if (ctxSel === g) { selected = null; } clear(...a); };
+    g.arc = (x, y, r, ...a) => { if (r !== 3.2) arc(x, y, r, ...a); };
+    g.strokeRect = (x, y, w, h) => { if (!grip(w, h)) stroke(x, y, w, h); };
+    g.fillRect = (x, y, w, h) => {
+      if (grip(w, h)) return;
+      if (w === 10 && (h === 10 || h === 14) && g.fillStyle === '#ffffff') {
+        const cx = x + 5, cy = y + h / 2;
+        const hit = g._fxw.list.slice().reverse().find(({ d, m }) => [d.a, d.b, d.sl, d.tp].some((q) => q && Math.abs(m.Y(q.p) - cy) < 1));
+        if (hit) { selected = { ...hit, cv: g.canvas }; ctxSel = g; }
+        g.save(); g.fillStyle = '#0b1220'; g.strokeStyle = '#2962ff'; g.lineWidth = 2;
+        g.beginPath(); arc(cx, cy, 5.5, 0, Math.PI * 2); g.fill(); g.stroke(); g.restore();
+        return;
+      }
+      fill(x, y, w, h);
+    };
+  }
+
+  function write(g, d, text, x, y, align) {
+    const size = d.textSize || 12;
+    g.save(); g.setLineDash([]);
+    g.font = `600 ${size}px Inter, sans-serif`; g.textAlign = align; g.fillStyle = d.textCol || '#4DD9FF';
+    String(text).split('\n').forEach((line, i) => g.fillText(line, x, y + i * (size + 3)));
+    const w = g.measureText(text).width;
+    g.restore();
+    return w;
+  }
+
+  const draw = tools.drawShape;
+  tools.drawShape = (g, d, m, dec, pw, ph) => {
+    patch(g);
+    if (!seen.has(d)) {
+      seen.add(d);
+      if (!old.has(d.id)) {
+        Object.assign(d, JSON.parse(JSON.stringify(defaults[d.k] || {})));
+        if (TEXT.includes(d.k)) pending = { d, m, cv: g.canvas };
+        old.add(d.id);
+      }
+    }
+    g._fxw.list.push({ d, m });
+    const x1 = m.X(m.Ix(d.a.t)), y1 = m.Y(d.a.p), x2 = m.X(m.Ix(d.b.t)), y2 = m.Y(d.b.p);
+    if (TEXT.includes(d.k)) {
+      const x = d.k === 'callout' ? x2 : x1, y = d.k === 'callout' ? y2 : y1;
+      g.save();
+      if (d.k === 'callout') { g.strokeStyle = d.col || '#4DD9FF'; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); }
+      const editing = editor && editor.d === d;
+      const w = editing ? 60 : write(g, d, d.text || 'Text', x + 4, y - 5, 'left');
+      boxes.set(d, { x, y, w: w + 8, h: (d.textSize || 12) + 8 });
+      if (d.border) { g.strokeStyle = d.col || '#4DD9FF'; g.strokeRect(x, y - (d.textSize || 12) - 8, w + 8, (d.textSize || 12) + 12); }
+      g.restore();
+      return;
+    }
+    if (d.k === 'fib' || d.k === 'fib_ext') {
+      const left = Math.min(x1, x2);
+      g.save(); g.lineWidth = d.w || 1.6; g.font = '600 10px monospace';
+      levels(d).filter((l) => l.on).forEach((l) => {
+        const p = d.b.p + (d.a.p - d.b.p) * l.v, y = m.Y(p);
+        g.strokeStyle = g.fillStyle = d.col || 'rgba(92,225,255,0.75)';
+        g.beginPath(); g.moveTo(left, y); g.lineTo(pw, y); g.stroke();
+        const label = [d.showLevel === false ? '' : l.v, d.showPrice === false ? '' : `(${p.toFixed(dec)})`].join(' ').trim();
+        if (label) { g.fillStyle = d.textCol || g.strokeStyle; g.fillText(label, left + 4, y - 3); }
+      });
+      g.setLineDash([3, 3]); g.strokeStyle = 'rgba(160,160,160,0.6)';
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+      g.restore();
+      return;
+    }
+    draw(g, d, m, dec, pw, ph);
+    if (d.text && LABEL.includes(d.k)) {
+      if (d.k === 'hline') write(g, d, d.text, pw / 2, y1 - 6, 'center');
+      else if (d.k === 'hray') write(g, d, d.text, x1 + 8, y1 - 6, 'left');
+      else if (d.k === 'vline') write(g, d, d.text, x1 + 6, 20, 'left');
+      else write(g, d, d.text, (x1 + x2) / 2, (y1 + y2) / 2 + (d.k === 'rect' ? 4 : -8), 'center');
+    }
+  };
+  const hit = tools.hitTest;
+  tools.hitTest = (list, m, x, y) => {
+    list.forEach((d) => lists.set(d, list));
+    for (let j = list.length - 1; j >= 0; j--) {
+      const b = TEXT.includes(list[j].k) && boxes.get(list[j]);
+      if (b && x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - b.h - 6 && y <= b.y + 10) return j;
+      if (!b && hit([list[j]], m, x, y) === 0) return j;
+    }
+    return -1;
+  };
+
+  /* Inline text entry: a blinking caret at the spot, no pop-up window. */
+  function edit(d, m, cv) {
+    if (editor) editor.el.blur();
+    const el = document.createElement('input');
+    const b = boxes.get(d);
+    const x = b ? b.x : m.X(m.Ix(d.a.t)), y = b ? b.y : m.Y(d.a.p);
+    el.value = d.text || '';
+    el.style.cssText = `position:absolute;z-index:40;left:${x}px;top:${y - 22}px;width:170px;background:transparent;border:0;outline:0;padding:0 4px;font:600 ${Math.max(16, d.textSize || 12)}px Inter,sans-serif;color:${d.textCol || '#4DD9FF'};caret-color:#2962ff`;
+    cv.parentElement.append(el);
+    editor = { d, el };
+    el.oninput = () => { d.text = el.value; };
+    el.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') el.blur(); };
+    el.onblur = () => { editor = null; el.remove(); persist(); repaint(); };
+    el.focus();
+    repaint();
+  }
+  addEventListener('pointerup', () => {
+    if (pending) { const p = pending; pending = null; edit(p.d, p.m, p.cv); }
+  });
+  const ask = global.prompt.bind(global);
+  global.prompt = (msg, value) => {
+    if (msg === 'Enter label text:') return '';
+    if (msg === 'Edit label:' && selected) { const s = selected; setTimeout(() => edit(s.d, s.m, s.cv), 0); return null; }
+    return ask(msg, value);
+  };
+
+  /* Both end nodes move their own anchor. */
+  addEventListener('pointerdown', (e) => {
+    const s = selected;
+    if (!s || !e.isTrusted || s.d.pts || s.d.locked || /_pos$/.test(s.d.k)) return;
+    if (tools.ALL_TOOLS[s.d.k].clicks !== 2 || s.cv.classList.contains('interactive')) return;
+    if (!s.cv.parentElement.contains(e.target) || document.querySelector('[title="Lock All Drawings"].on')) return;
+    const info = global.FXWPanes.find((i) => i.host.isConnected && s.cv.parentElement.contains(i.host));
+    const r = s.cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const end = ['b', 'a'].find((k) => Math.hypot(x - s.m.X(s.m.Ix(s.d[k].t)), y - s.m.Y(s.d[k].p)) < 18);
+    if (!end || !info) return;
+    e.stopPropagation(); e.preventDefault();
+    info.chart.applyOptions({ handleScroll: false, handleScale: false });
+    let moved = false;
+    const move = (ev) => {
+      ev.stopPropagation();
+      if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 6) return;
+      if (!moved) checkpoint(s.d);
+      moved = true;
+      const q = ev.clientX - r.left, t = s.m.T ? s.m.T(q) : null;
+      const p = info.series.coordinateToPrice(ev.clientY - r.top);
+      if (t != null && p != null) { s.d[end] = { t, p }; repaint(); }
+    };
+    const up = () => {
+      removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
+      info.chart.applyOptions({ handleScroll: true, handleScale: true });
+      persist();
+    };
+    addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+  }, true);
+
+  /* Undo button in the top bar. */
+  const top = document.querySelector('.topbar .brand-link');
+  if (top) {
+    const u = document.createElement('button');
+    u.type = 'button'; u.title = 'Undo'; u.setAttribute('aria-label', 'Undo drawing');
+    u.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 1 1 0 12h-3"/></svg>';
+    u.onclick = () => document.querySelector('#dock [title="Undo Drawing (Ctrl+Z)"]')?.click();
+    top.after(u);
+  }
+
+  /* Settings panel, opened from the selected drawing's toolbar. */
+  function openSettings() {
+    if (panel) { panel.remove(); panel = null; return; }
+    if (!selected) return;
+    const { d, m, cv } = selected;
+    panel = document.createElement('div');
+    panel.style.cssText = 'position:absolute;left:6%;right:6%;top:100px;max-height:55%;overflow:auto;z-index:45;background:#06121a;color:#cfefff;border:1px solid #1b6f8f;border-radius:8px;padding:8px;font-size:12px';
+    document.getElementById('grid-wrap').append(panel);
+    const apply = () => { remember(d); persist(); repaint(); };
+    const row = (label, type, value, fn) => {
+      const l = document.createElement('label'), i = document.createElement('input');
+      l.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin:4px 0;gap:8px';
+      i.type = type;
+      if (type === 'checkbox') i.checked = value; else i.value = value;
+      i.onchange = () => { checkpoint(d); fn(type === 'checkbox' ? i.checked : i.value); apply(); };
+      l.append(label, i); panel.append(l);
+      return l;
+    };
+    const button = (text, fn, parent = panel) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.onclick = fn; parent.append(b); };
+    const reopen = () => { openSettings(); openSettings(); };
+    if (TEXT.includes(d.k) || LABEL.includes(d.k)) {
+      row('Text', 'text', d.text || '', (v) => (d.text = v));
+      row('Text size', 'number', d.textSize || 12, (v) => (d.textSize = Math.min(40, Math.max(8, +v || 12))));
+    }
+    row('Text color', 'color', d.textCol || '#4dd9ff', (v) => (d.textCol = v));
+    if (TEXT.includes(d.k)) row('Text border', 'checkbox', !!d.border, (v) => (d.border = v));
+    if (d.k === 'fib' || d.k === 'fib_ext') {
+      const own = () => (d.levels = levels(d).map((l) => ({ ...l })));
+      row('Show price', 'checkbox', d.showPrice !== false, (v) => (d.showPrice = v));
+      row('Show level numbers', 'checkbox', d.showLevel !== false, (v) => (d.showLevel = v));
+      levels(d).forEach((l, n) => {
+        const line = row('Level ' + (n + 1), 'number', l.v, (v) => (own()[n].v = +v || 0));
+        const on = document.createElement('input'); on.type = 'checkbox'; on.checked = l.on;
+        on.onchange = () => { checkpoint(d); own()[n].on = on.checked; apply(); };
+        line.append(on);
+        button('✕', (e) => { e.preventDefault(); checkpoint(d); own().splice(n, 1); apply(); reopen(); }, line);
+      });
+      button('+ Add level', () => { checkpoint(d); own().push({ v: 1.618, on: true }); apply(); reopen(); });
+    }
+    button('Close', openSettings);
+  }
+  new MutationObserver(() => {
+    const bar = document.getElementById('sel-bar');
+    if (panel && (!bar || bar.style.display === 'none')) { panel.remove(); panel = null; }
+    if (!bar || !bar.children.length || bar.querySelector('.fxw-more')) return;
+    const b = document.createElement('button');
+    b.className = 'fxw-more'; b.textContent = 'Aa / Levels'; b.onclick = openSettings;
+    const c = document.createElement('button');
+    c.textContent = '⧉ Clone'; c.onclick = clone;
+    bar.prepend(b, c);
+    // The toolbar rebuilds after a change to the same drawing: keep that as the tool's default.
+    // Only selecting a different drawing changes no default.
+    if (selected && selected.d === barDrawing) remember(selected.d);
+    barDrawing = selected && selected.d;
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
 })(window);
