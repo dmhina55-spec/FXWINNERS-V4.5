@@ -136,6 +136,7 @@
   let pinch = false;
   addEventListener('pointerdown', (e) => {
     if (!e.isTrusted) return;
+    if (e.isPrimary) { down.clear(); pinch = false; }
     down.set(e.pointerId, { x: e.clientX, y: e.clientY, moved: false });
     if (down.size > 1) pinch = true;
   }, true);
@@ -270,7 +271,7 @@
     const b = document.createElement('button');
     b.type = 'button';
     b.style.cssText = 'position:absolute;left:8px;bottom:40px;z-index:26;font-size:11px;padding:6px 9px;';
-    const label = () => (b.textContent = '✛ Cursor drop: ' + (enabled ? 'ON' : 'OFF') + ' · v5');
+    const label = () => (b.textContent = '✛ Cursor drop: ' + (enabled ? 'ON' : 'OFF') + ' · v6');
     b.onclick = () => {
       enabled = !enabled; hide(); label(); show();
       try { localStorage.setItem(KEY, enabled ? 'on' : 'off'); } catch (e) {}
@@ -525,7 +526,14 @@
     const last = c.length - 1, k = Math.max(0, Math.min(last - 1, Math.floor(f)));
     return c[k] + (f - k) * (c[k + 1] - c[k]);
   }
+  let holding = false;
+  ['touchstart', 'touchmove'].forEach((type) => addEventListener(type, (e) => {
+    if (!holding) return;
+    e.stopPropagation();
+    if (e.cancelable) e.preventDefault();
+  }, { capture: true, passive: false }));
   addEventListener('pointerdown', (e) => {
+    holding = false;
     const s = selected;
     if (!s || !e.isTrusted || s.d.pts || s.d.locked || /_pos$/.test(s.d.k)) return;
     if (tools.ALL_TOOLS[s.d.k].clicks !== 2 || s.cv.classList.contains('interactive')) return;
@@ -535,9 +543,11 @@
     const r = s.cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     const nodes = ['b', 'a'].map((k) => ({ k, x: s.m.X(s.m.Ix(s.d[k].t)), y: s.m.Y(s.d[k].p) }));
     if (s.d.k === 'channel') nodes.unshift({ k: 'off', ...widthNode(s.d, s.m) });
-    const node = nodes.find((n) => Math.hypot(x - n.x, y - n.y) < 18);
+    const far = (n) => Math.hypot(x - n.x, y - n.y);
+    const node = nodes.filter((n) => far(n) < (e.pointerType === 'mouse' ? 14 : 30)).sort((p, q) => far(p) - far(q))[0];
     if (!node) return;
     e.stopPropagation(); e.preventDefault();
+    holding = true;
     info.chart.applyOptions({ handleScroll: false, handleScale: false });
     let moved = false, frame = 0;
     const move = (ev) => {
@@ -557,6 +567,7 @@
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; repaint(); });
     };
     const up = () => {
+      holding = false;
       removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
       info.chart.applyOptions({ handleScroll: true, handleScale: true });
       if (moved) persist();
