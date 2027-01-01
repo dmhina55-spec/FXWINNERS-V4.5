@@ -14,7 +14,10 @@
   const MAX_SPACING = 50;           // px per candle, fully zoomed in
   const DEFAULT_SPACING = 6;
   const MARGINS = { top: 0.1, bottom: 0.08 };
-  const GLIDE_MS = 325;             // glide after a flick; 0 = no glide
+  const PINCH_SENSITIVITY = 1.0;    // 2-finger pinch ratio multiplier
+  const INERTIA_FRICTION = 0.92;    // flick momentum kept per frame; 0 = no glide
+  const CROSSHAIR_HOLD_MS = 350;    // long press that summons the draggable crosshair
+  const HOLD_SLOP_PX = 8;           // finger jitter allowed before it counts as a swipe
   const PREFETCH = 1200;            // candles left off-screen before older history is fetched
 
   // The chart's own touch drag, pinch and wheel zoom are off: this file does them.
@@ -69,8 +72,38 @@
     applyRange(st);
   }
   const releaseAll = () => states.forEach(release);
+
+  /* ---------- Touch crosshair (only a long press can summon it) ---------- */
+  // The chart does not report a crosshair set from code, so tell the listeners
+  // ourselves: date label, OHLC readout and multi-chart sync depend on it.
+  const notify = (st, param) => st.listeners.forEach((fn) => { try { fn(param); } catch (e) {} });
+  function showCross(st, x, y) {
+    if (!st.series) return;
+    const ts = st.chart.timeScale();
+    x = Math.max(0, Math.min(ts.width() - 1, x));
+    y = Math.max(0, Math.min(plotHeight(st) - 1, y));
+    const logical = ts.coordinateToLogical(x);
+    if (logical == null) return;
+    const i = Math.round(logical);
+    const bar = st.series.dataByIndex(i, -1) || st.series.dataByIndex(i, 1);
+    const price = st.series.coordinateToPrice(y);
+    if (!bar || price == null) return;
+    st.cross = { x, y };
+    st.chart.setCrosshairPosition(price, bar.time, st.series);
+    notify(st, { time: bar.time, logical: i, point: { x, y }, seriesData: new Map([[st.series, bar]]) });
+  }
+  function hideCross(st) {
+    if (!st.cross) return;
+    st.cross = null;
+    st.chart.clearCrosshairPosition();
+    notify(st, { seriesData: new Map() });
+  }
   addEventListener('change', (e) => { if (e.target.id === 'sym') releaseAll(); }, true);
-  addEventListener('click', (e) => { if (e.target.closest && e.target.closest('#tfs, #fit')) releaseAll(); }, true);
+  addEventListener('click', (e) => {
+    if (!e.target.closest) return;
+    if (e.target.closest('button')) states.forEach(hideCross); // picking a tool clears the crosshair
+    if (e.target.closest('#tfs, #fit')) releaseAll();
+  }, true);
 
   /* ---------- Time scale ---------- */
   function view(st) {
@@ -106,7 +139,10 @@
     let g = null;       // current touch gesture
     let glide = null;   // motion after a flick
     let lastTap = 0;
+    let holdTimer = 0;
+    let swallow = false; // this touch is ours, not the chart's
 
+    const clearHold = () => { clearTimeout(holdTimer); holdTimer = 0; };
     const stopGlide = () => { glide = null; busy = !!g; };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(step); };
 
@@ -136,7 +172,7 @@
             if (glide.vx) v.ts.scrollToPosition(v.ts.scrollPosition() - (glide.vx * dt) / v.spacing, false);
             panPrice(st, glide.vy * dt);
           }
-          const k = Math.exp(-dt / GLIDE_MS);
+          const k = Math.pow(INERTIA_FRICTION, dt / (1000 / 60));
           glide.vx *= k; glide.vy *= k;
           if (Math.hypot(glide.vx, glide.vy) < 0.02) stopGlide(); else schedule();
         }
@@ -146,7 +182,9 @@
     function moveGesture(st) {
       const v = view(st);
       if (!v) return;
-      if (g.type === 'pan') {
+      if (g.type === 'cross') {
+        showCross(st, g.origin.x + g.now.x - g.anchor.x, g.origin.y + g.now.y - g.anchor.y);
+      } else if (g.type === 'pan') {
         const dx = (g.now.x - g.done.x) * SWIPE_SPEED_X * g.ax;
         const dy = (g.now.y - g.done.y) * SWIPE_SPEED_Y * g.ay;
         g.done = g.now;
@@ -163,7 +201,7 @@
           stretchPrice(st, a.gap / b.gap, a.y);
           panPrice(st, b.y - a.y);
         } else {          // fingers side by side: zoom the candles around the fingers
-          zoomTime(v, b.gap / a.gap, logicalAt(v, a.x), b.x);
+          zoomTime(v, 1 + (b.gap / a.gap - 1) * PINCH_SENSITIVITY, logicalAt(v, a.x), b.x);
         }
       }
     }
@@ -203,16 +241,33 @@
       if (onTimeAxis(st, q)) return; // the chart's own time-axis drag
       const type = onPriceAxis(st, q) ? 'axis' : 'wait';
       g = { type, start: performance.now(), from: q, done: q, now: q, samples: [] };
+      if (type !== 'wait') return;
+      if (st.cross) { g.origin = st.cross; g.anchor = q; return; } // drag it from anywhere
+      const mine = g;
+      holdTimer = setTimeout(() => {
+        if (g !== mine || g.type !== 'wait' || st.locked) return;
+        g.type = 'cross';
+        g.origin = g.anchor = g.now;
+        showCross(st, g.now.x, g.now.y);
+        if (navigator.vibrate) navigator.vibrate(15);
+      }, CROSSHAIR_HOLD_MS);
     }
 
     on(host, 'touchstart', (e) => {
       const st = state();
       const wasGliding = !!glide;
       stopGlide();
+      clearHold(); // a second finger cancels the long press at once
       g = null;
+      swallow = false;
       if (!st || st.locked) return; // a drawing is being moved
+      // Keep plot touches away from the chart library, or its own 240ms
+      // long press shows a crosshair while we are handling the swipe.
+      const first = local(e.touches[0]);
+      swallow = e.touches.length > 1 || !onTimeAxis(st, first);
+      if (swallow) e.stopPropagation();
       busy = true;
-      if (e.touches.length === 2) startPinch(st, e);
+      if (e.touches.length === 2) { hideCross(st); startPinch(st, e); }
       else if (e.touches.length === 1) {
         startOne(st, e.touches[0]);
         if (g) g.caught = wasGliding;
@@ -229,14 +284,18 @@
         const q = local(e.touches[0]), now = performance.now();
         if (g.type === 'wait') {
           const dx = Math.abs(q.x - g.from.x), dy = Math.abs(q.y - g.from.y);
-          if (Math.hypot(dx, dy) <= 5) return;
-          if (now - g.start > 240 && !g.caught) { g = null; return; } // long press is the crosshair
-          // Mostly straight swipes stay on one axis; diagonal swipes move both.
-          g.type = 'pan';
-          g.ax = dy > dx * 2 ? 0 : 1;
-          g.ay = dx > dy * 2 ? 0 : 1;
-          if (g.ay && !lock(st)) g.ay = 0;
-          g.done = g.from; // count from where the finger landed: no lag behind it
+          g.now = q;
+          if (Math.hypot(dx, dy) <= HOLD_SLOP_PX) return;
+          clearHold(); // it is a swipe, so no crosshair
+          if (st.cross) g.type = 'cross';
+          else {
+            // Mostly straight swipes stay on one axis; diagonal swipes move both.
+            g.type = 'pan';
+            g.ax = dy > dx * 2 ? 0 : 1;
+            g.ay = dx > dy * 2 ? 0 : 1;
+            if (g.ay && !lock(st)) g.ay = 0;
+            g.done = g.from; // count from where the finger landed: no lag behind it
+          }
         }
         if (g.type === 'axis' && !st.range) {
           if (Math.abs(q.y - g.from.y) <= 5 || !lock(st)) return;
@@ -253,16 +312,21 @@
 
     function end(e) {
       const st = state();
+      clearHold();
+      // No emulated mouse events after our touches: they would show a crosshair.
+      if (swallow && e.cancelable) e.preventDefault();
       if (g && st) {
         if (g.dirty) { g.dirty = false; moveGesture(st); }
         const s = g.samples, now = performance.now();
-        if (g.type === 'pan' && e.type === 'touchend' && GLIDE_MS && s.length > 1 && now - s[s.length - 1].t < 80) {
+        if (g.type === 'pan' && e.type === 'touchend' && INERTIA_FRICTION && s.length > 1 && now - s[s.length - 1].t < 80) {
           const a = s[0], b = s[s.length - 1], span = Math.max(8, b.t - a.t);
           const cap = (n) => Math.max(-6, Math.min(6, n));
           glide = { vx: cap(((b.x - a.x) / span) * SWIPE_SPEED_X) * g.ax, vy: cap(((b.y - a.y) / span) * SWIPE_SPEED_Y) * g.ay };
           last = 0;
           schedule();
         }
+        // A quick tap puts the crosshair away.
+        if (g.type === 'wait' && e.type === 'touchend') hideCross(st);
         // Double-tap the price axis to fit the prices again.
         if (g.type === 'axis' && e.type === 'touchend' && Math.abs(g.now.y - g.from.y) <= 5 && now - g.start < 250) {
           if (now - lastTap < 350) release(st);
@@ -279,6 +343,7 @@
     }
     on(host, 'touchend', end);
     on(host, 'touchcancel', end);
+    on(host, 'contextmenu', (e) => e.preventDefault()); // no long-press menu
 
     /* Mouse: the chart pans sideways itself; add up/down pan and price-axis stretch. */
     on(host, 'pointerdown', (e) => {
@@ -313,12 +378,12 @@
       if (st && onPriceAxis(st, local(e))) release(st);
     });
 
-    return () => { ac.abort(); cancelAnimationFrame(frame); busy = false; };
+    return () => { ac.abort(); clearHold(); cancelAnimationFrame(frame); busy = false; };
   }
 
   function createChart(el, options) {
     const chart = LC.createChart(el, options);
-    const st = { host: el, chart, series: null, lines: [], range: null, count: 0, step: 0, locked: false };
+    const st = { host: el, chart, series: null, lines: [], range: null, count: 0, step: 0, locked: false, cross: null, listeners: [] };
     for (let i = states.length - 1; i >= 0; i--) if (!states[i].host.isConnected) states.splice(i, 1);
     states.push(st);
 
@@ -344,6 +409,9 @@
     if (el._fxwDestroy) el._fxwDestroy();
     el._fxw = st;
     el._fxwDestroy = bind(el);
+
+    const onCross = chart.subscribeCrosshairMove.bind(chart);
+    chart.subscribeCrosshairMove = (fn) => { st.listeners.push(fn); onCross(fn); };
 
     const remove = chart.remove.bind(chart);
     chart.remove = () => {
