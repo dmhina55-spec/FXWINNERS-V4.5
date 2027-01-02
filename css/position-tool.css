@@ -1,0 +1,11 @@
+.pos-modal { --bg:#06121a; --fg:#cfefff; --line:#1b6f8f; background:var(--bg); color:var(--fg);
+  border:1px solid var(--line); border-radius:10px; padding:14px; width:min(340px, 92vw); max-height:85vh;
+  font:13px Inter, system-ui, sans-serif; font-variant-numeric:tabular-nums; }
+:root[data-theme="light"] .pos-modal { --bg:#fff; --fg:#24364b; --line:#cbd5e1; }
+.pos-modal::backdrop { background:rgba(0,0,0,.5); }
+.pos-modal h3 { margin:0 0 10px; font-size:15px; }
+.pos-modal label { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:6px 0; }
+.pos-modal input, .pos-modal select { width:140px; min-height:32px; box-sizing:border-box;
+  background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:3px 6px; }
+.pos-modal input[type=checkbox] { width:20px; min-height:20px; }
+.pos-modal menu { display:flex; justify-content:flex-end; gap:8px; margin:12px 0 0; padding:0; }
